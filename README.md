@@ -157,6 +157,12 @@ Deliberate differences:
 
 *Evaluation on public, not yet host-filtered human and mouse gut metagenomes is in progress.*
 
+## Author
+
+Till Robin Lesker ([@tillrobin](https://github.com/tillrobin)), Helmholtz Centre for Infection Research
+(HZI), Braunschweig, Germany. readreplay is a personal side project and not an official HZI
+product.
+
 ## Citation
 
 If you use readreplay, please cite this repository (a `CITATION.cff` will follow with the first
