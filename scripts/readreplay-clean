@@ -5,7 +5,7 @@
 # Optionally the cleaned pairs are emitted at the same time (e.g. straight into a profiler).
 set -euo pipefail
 
-VERSION=0.1.0
+VERSION=0.1.1
 PROG=readreplay-clean
 
 usage() {
@@ -39,6 +39,11 @@ EOF
 
 die() { echo "$PROG: error: $*" >&2; exit 1; }
 log() { echo "$PROG: $*" >&2; }
+killtree() {   # a process and everything it started (e.g. bowtie2 wrapper -> bowtie2-align)
+    local c
+    for c in $(pgrep -P "$1" 2>/dev/null); do killtree "$c"; done
+    kill "$1" 2>/dev/null || true
+}
 
 R1="" R2="" IDX="" OUT="" THREADS=4 EMIT="" EMIT1="" EMIT2="" NAMES=kneaddata SRC=NexteraPE
 ADAPTERS="" TRIM_OPTS="" BT2_OPTS="--very-sensitive-local" TRIMMO_CMD="" STATS="" LOGDIR="" TMPD="${TMPDIR:-/tmp}"
@@ -147,7 +152,7 @@ W=$(mktemp -d "$TMPD/readreplay-clean.XXXXXX") || die "cannot create temporary d
 PIDS=()
 cleanup() {
     local p
-    for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
+    for p in "${PIDS[@]:-}"; do [ -n "$p" ] && killtree "$p"; done
     rm -rf -- "$W"
 }
 trap cleanup EXIT
@@ -164,42 +169,53 @@ cat > "$W/meta.json" <<EOF
 EOF
 
 # ---------------- streaming run ----------------
-mkfifo "$W/raw1" "$W/raw2" "$W/trim1" "$W/trim2"
+# Five processes connected by named pipes. Each runs in the background with a known PID; a
+# supervisor loop stops all of them as soon as one fails, so a failing step can never leave
+# the others blocked on a pipe.
+mkfifo "$W/raw1" "$W/raw2" "$W/trim1" "$W/trim2" "$W/inter" "$W/sam"
 TLOG=$LOGDIR/$BASE.trimmomatic.log
 BLOG=$LOGDIR/$BASE.bowtie2.log
+SJSON=$W/stats.json
 log "Trimmomatic $TRIMMO_VERSION: $TRIM_OPTS"
 log "bowtie2 $BT2_VERSION: $BT2_OPTS against $(basename -- "$IDX"), $THREADS threads"
-
-# 1. raw pairs with KneadData-style names (<name>#0/1, #0/2) into Trimmomatic
-readreplay apply -q --names kneaddata --no-size-check -1 "$W/raw1" -2 "$W/raw2" - "$R1" "$R2" &
-P_RAW=$!; PIDS+=("$P_RAW")
-# 2. Trimmomatic; unpaired survivors are not part of KneadData's paired output
-"${TRIMMO[@]}" PE -threads "$THREADS" -phred33 "$W/raw1" "$W/raw2" "$W/trim1" /dev/null "$W/trim2" /dev/null \
-    "${TRIM_ARGS[@]}" > "$TLOG" 2>&1 &
-P_TRIM=$!; PIDS+=("$P_TRIM")
-# 3. trimmed pairs interleaved -> bowtie2 single-end (as KneadData) -> mask (+ optional cleaned output)
 EMIT_ARGS=()
 [ -n "$EMIT" ] && EMIT_ARGS=(--emit "$EMIT" --names "$NAMES")
 [ -n "$EMIT1" ] && EMIT_ARGS=(-1 "$EMIT1" -2 "$EMIT2" --names "$NAMES")
-SJSON=$W/stats.json
-set +e
-readreplay apply -q --names kneaddata - "$W/trim1" "$W/trim2" \
-  | bowtie2 -p "$THREADS" --reorder --no-hd "${BT2_ARGS[@]}" --phred33 -x "$IDX" -U - 2> "$BLOG" \
-  | readreplay from-sam -o "$OUT" --meta "$W/meta.json" --stats "$SJSON" "${EMIT_ARGS[@]}" "$R1" "$R2"
-ST=("${PIPESTATUS[@]}")
-wait "$P_TRIM"; S_TRIM=$?
-wait "$P_RAW"; S_RAW=$?
-set -e
-PIDS=()
+
+declare -A STEP=() RC=()
+NSTEP=0 NDONE=0
+start_step() { local name=$1; shift; "$@" & STEP[$!]=$name; PIDS+=("$!"); NSTEP=$((NSTEP + 1)); }
+# 1. raw pairs with KneadData-style names (<name>#0/1, #0/2)
+start_step raw-reader readreplay apply -q --names kneaddata --no-size-check -1 "$W/raw1" -2 "$W/raw2" - "$R1" "$R2"
+# 2. Trimmomatic; unpaired survivors are not part of KneadData's paired output
+start_step trimmomatic bash -c 'exec "$@" > "$0" 2>&1' "$TLOG" "${TRIMMO[@]}" PE -threads "$THREADS" -phred33 \
+    "$W/raw1" "$W/raw2" "$W/trim1" /dev/null "$W/trim2" /dev/null "${TRIM_ARGS[@]}"
+# 3. trimmed pairs interleaved; 4. all reads aligned single-end, output in input order (as KneadData)
+start_step interleave readreplay apply -q --names kneaddata -o "$W/inter" - "$W/trim1" "$W/trim2"
+start_step bowtie2 bash -c 'o=$0 e=$1; shift; exec "$@" > "$o" 2> "$e"' "$W/sam" "$BLOG" bowtie2 -p "$THREADS" --reorder --no-hd \
+    "${BT2_ARGS[@]}" --phred33 -x "$IDX" -U "$W/inter"
+# 5. mask (+ optional cleaned output on stdout or to files)
+start_step from-sam readreplay from-sam -o "$OUT" --meta "$W/meta.json" --stats "$SJSON" "${EMIT_ARGS[@]}" "$R1" "$R2" "$W/sam"
+
 fail=""
-[ "$S_RAW" -eq 0 ] || fail="$fail raw-reader($S_RAW)"
-[ "$S_TRIM" -eq 0 ] || fail="$fail trimmomatic($S_TRIM, see $TLOG)"
-[ "${ST[0]}" -eq 0 ] || fail="$fail interleave(${ST[0]})"
-[ "${ST[1]}" -eq 0 ] || fail="$fail bowtie2(${ST[1]}, see $BLOG)"
-[ "${ST[2]}" -eq 0 ] || fail="$fail from-sam(${ST[2]})"
+while [ "$NDONE" -lt "$NSTEP" ]; do
+    running=" $(jobs -rp | tr '\n' ' ') "
+    for p in "${!STEP[@]}"; do
+        [ -n "${RC[$p]:-}" ] && continue
+        case "$running" in *" $p "*) continue ;; esac
+        if wait "$p"; then RC[$p]=0; else RC[$p]=$?; fi
+        NDONE=$((NDONE + 1))
+        if [ "${RC[$p]}" -ne 0 ] && [ -z "$fail" ]; then
+            fail="${STEP[$p]} (exit ${RC[$p]})"
+            for q in "${!STEP[@]}"; do [ -z "${RC[$q]:-}" ] && killtree "$q"; done
+        fi
+    done
+    [ "$NDONE" -lt "$NSTEP" ] && sleep 1
+done
+PIDS=()
 if [ -n "$fail" ]; then
     rm -f -- "$OUT"
-    die "failed:$fail"
+    die "failed: $fail; logs: $TLOG, $BLOG"
 fi
 grep -q "TrimmomaticPE: Completed successfully" "$TLOG" || { rm -f -- "$OUT"; die "Trimmomatic did not report success (see $TLOG)"; }
 

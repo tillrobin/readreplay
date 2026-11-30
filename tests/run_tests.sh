@@ -117,6 +117,11 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     expect_fail "R1/R2 name mismatch is rejected" "names" readreplay apply -q -o /dev/null - badname1.fq e2.fq
     head -n 400 shuf1.fq > part1.fq
     expect_fail "cleaned R1/R2 with different counts are rejected" "differ" readreplay derive -q -o x.rrm "$R1" "$R2" part1.fq shuf2.fq
+    expect_fail "failing Trimmomatic stops the run instead of hanging" "failed: trimmomatic" \
+        timeout 120 readreplay-clean -1 "$R1" -2 "$R2" -x host -o z.rrm -t 2 --trimmomatic-options "NOSUCHSTEP:1 MINLEN:50"
+    [ ! -e z.rrm ] && ok "no mask left behind after a failure" || bad "mask left behind after a failure"
+    readreplay-clean -1 "$R1" -2 "$R2" -x host -o so.rrm -t 2 --emit - 2> /dev/null > so.fq
+    same "--emit - (stdout) == interleaved apply" so.fq inter.fq
     expect_fail "bowtie2 options that break the contract are refused" "must not" \
         readreplay-clean -1 "$R1" -2 "$R2" -x host -o y.rrm --bowtie2-options "--very-sensitive-local -k 5"
 else
