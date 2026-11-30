@@ -1,0 +1,114 @@
+#include "rr.h"
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+const char *rr_cmd = "readreplay";
+
+void die(const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    fprintf(stderr, "readreplay %s: error: ", rr_cmd);
+    vfprintf(stderr, fmt, a);
+    fputc('\n', stderr);
+    va_end(a);
+    exit(1);
+}
+
+void note(const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    fprintf(stderr, "readreplay %s: ", rr_cmd);
+    vfprintf(stderr, fmt, a);
+    fputc('\n', stderr);
+    va_end(a);
+}
+
+void *xmalloc(size_t n) {
+    void *p = malloc(n ? n : 1);
+    if (!p) die("out of memory (%zu bytes)", n);
+    return p;
+}
+void *xcalloc(size_t n, size_t s) {
+    void *p = calloc(n ? n : 1, s ? s : 1);
+    if (!p) die("out of memory (%zu x %zu bytes)", n, s);
+    return p;
+}
+void *xrealloc(void *p, size_t n) {
+    p = realloc(p, n ? n : 1);
+    if (!p) die("out of memory (%zu bytes)", n);
+    return p;
+}
+char *xstrdup(const char *s) {
+    char *p = strdup(s);
+    if (!p) die("out of memory");
+    return p;
+}
+
+char *read_text_file(const char *path, size_t max_bytes) {
+    FILE *f = fopen(path, "rb");
+    if (!f) die("cannot open %s: %s", path, strerror(errno));
+    char *t = xmalloc(max_bytes + 1);
+    size_t n = fread(t, 1, max_bytes + 1, f);
+    if (ferror(f)) die("cannot read %s", path);
+    fclose(f);
+    if (n > max_bytes) die("%s is larger than %zu bytes", path, max_bytes);
+    t[n] = 0;
+    if (strlen(t) != n) die("%s contains NUL bytes", path);
+    return t;
+}
+
+void iso_time_now(char out[32]) {
+    time_t t = time(NULL);
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    strftime(out, 32, "%Y-%m-%dT%H:%M:%SZ", &tm);
+}
+
+const char *base_name(const char *path) {
+    const char *s = strrchr(path, '/');
+    return s ? s + 1 : path;
+}
+
+void json_str(FILE *f, const char *s) {
+    fputc('"', f);
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        switch (*p) {
+            case '"': fputs("\\\"", f); break;
+            case '\\': fputs("\\\\", f); break;
+            case '\n': fputs("\\n", f); break;
+            case '\r': fputs("\\r", f); break;
+            case '\t': fputs("\\t", f); break;
+            default:
+                if (*p < 0x20) fprintf(f, "\\u%04x", *p);
+                else fputc(*p, f);
+        }
+    }
+    fputc('"', f);
+}
+
+void buf_put(buf_t *b, const void *p, size_t n) {
+    if (b->n + n > b->cap) {
+        size_t c = b->cap ? b->cap : 4096;
+        while (c < b->n + n) c *= 2;
+        b->d = xrealloc(b->d, c);
+        b->cap = c;
+    }
+    memcpy(b->d + b->n, p, n);
+    b->n += n;
+}
+void buf_byte(buf_t *b, uint8_t c) {
+    if (b->n == b->cap) {
+        b->cap = b->cap ? 2 * b->cap : 4096;
+        b->d = xrealloc(b->d, b->cap);
+    }
+    b->d[b->n++] = c;
+}
+void buf_free(buf_t *b) {
+    free(b->d);
+    memset(b, 0, sizeof *b);
+}

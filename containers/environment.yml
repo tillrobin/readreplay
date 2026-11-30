@@ -1,0 +1,11 @@
+name: readreplay
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - bowtie2=2.5.4
+  - trimmomatic=0.39
+  - python>=3.9
+  - make
+  - c-compiler
+  - zlib

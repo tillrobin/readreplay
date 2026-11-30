@@ -1,0 +1,217 @@
+#!/usr/bin/env bash
+# readreplay-clean: KneadData-compatible read cleaning (Trimmomatic + bowtie2 host removal,
+# "strict" pair mode) that writes a readreplay mask instead of cleaned FASTQ files.
+# Everything streams through named pipes; no intermediate read files are written.
+# Optionally the cleaned pairs are emitted at the same time (e.g. straight into a profiler).
+set -euo pipefail
+
+VERSION=0.1.0
+PROG=readreplay-clean
+
+usage() {
+    cat <<EOF
+$PROG $VERSION - clean read pairs like KneadData, store only a readreplay mask
+
+usage: $PROG -1 R1 -2 R2 -x HOST_INDEX -o SAMPLE.rrm [options]
+
+required:
+  -1 FILE[;FILE...]    raw R1 (fastq or fastq.gz; several lanes joined with ';')
+  -2 FILE[;FILE...]    raw R2, same order as R1
+  -x PREFIX            bowtie2 index of the host (and any other contaminant) genome
+  -o FILE              mask to write (convention: .rrm)
+
+optional:
+  -t N                 threads for Trimmomatic and bowtie2 (default 4)
+  --emit FILE          also write cleaned pairs, interleaved ('-' = stdout)
+  --emit1 F --emit2 F  also write cleaned pairs to two files or named pipes
+  --names STYLE        read names of emitted pairs: kneaddata (default), plain, core
+  --sequencer-source S adapter set as in KneadData: NexteraPE (default), TruSeq2, TruSeq3, none
+  --adapters FILE      adapter FASTA (default: from the Trimmomatic installation)
+  --trimmomatic-options "..."  replace the KneadData default trimming steps entirely
+  --bowtie2-options "..."      default "--very-sensitive-local" (KneadData default)
+  --trimmomatic CMD    command to run Trimmomatic (default: 'trimmomatic' or java -jar \$TRIMMOMATIC_JAR)
+  --stats FILE         JSON summary (default: stderr)
+  --log-dir DIR        keep Trimmomatic and bowtie2 logs here (default: next to the mask)
+  --tmpdir DIR         where the named pipes are created (default: \$TMPDIR or /tmp)
+  -h, --help           this help
+EOF
+}
+
+die() { echo "$PROG: error: $*" >&2; exit 1; }
+log() { echo "$PROG: $*" >&2; }
+
+R1="" R2="" IDX="" OUT="" THREADS=4 EMIT="" EMIT1="" EMIT2="" NAMES=kneaddata SRC=NexteraPE
+ADAPTERS="" TRIM_OPTS="" BT2_OPTS="--very-sensitive-local" TRIMMO_CMD="" STATS="" LOGDIR="" TMPD="${TMPDIR:-/tmp}"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -1) R1=$2; shift 2 ;;
+        -2) R2=$2; shift 2 ;;
+        -x) IDX=$2; shift 2 ;;
+        -o) OUT=$2; shift 2 ;;
+        -t) THREADS=$2; shift 2 ;;
+        --emit) EMIT=$2; shift 2 ;;
+        --emit1) EMIT1=$2; shift 2 ;;
+        --emit2) EMIT2=$2; shift 2 ;;
+        --names) NAMES=$2; shift 2 ;;
+        --sequencer-source) SRC=$2; shift 2 ;;
+        --adapters) ADAPTERS=$2; shift 2 ;;
+        --trimmomatic-options) TRIM_OPTS=$2; shift 2 ;;
+        --bowtie2-options) BT2_OPTS=$2; shift 2 ;;
+        --trimmomatic) TRIMMO_CMD=$2; shift 2 ;;
+        --stats) STATS=$2; shift 2 ;;
+        --log-dir) LOGDIR=$2; shift 2 ;;
+        --tmpdir) TMPD=$2; shift 2 ;;
+        -h|--help) usage; exit 0 ;;
+        *) usage >&2; die "unknown argument: $1" ;;
+    esac
+done
+
+# ---------------- checks before anything runs ----------------
+[ -n "$R1" ] && [ -n "$R2" ] && [ -n "$IDX" ] && [ -n "$OUT" ] || { usage >&2; die "-1, -2, -x and -o are required"; }
+[[ $THREADS =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive integer"
+[ -z "$EMIT" ] || [ -z "$EMIT1$EMIT2" ] || die "--emit and --emit1/--emit2 are mutually exclusive"
+[ -z "$EMIT1$EMIT2" ] || { [ -n "$EMIT1" ] && [ -n "$EMIT2" ]; } || die "--emit1 and --emit2 must be given together"
+case "$NAMES" in kneaddata|plain|core) ;; *) die "--names must be kneaddata, plain or core" ;; esac
+command -v readreplay >/dev/null || die "readreplay not found in PATH"
+command -v bowtie2 >/dev/null || die "bowtie2 not found in PATH"
+IFS=';' read -r -a F1 <<< "$R1"
+IFS=';' read -r -a F2 <<< "$R2"
+[ "${#F1[@]}" -eq "${#F2[@]}" ] || die "R1 and R2 list different numbers of files"
+for f in "${F1[@]}" "${F2[@]}"; do [ -r "$f" ] && [ -s "$f" ] || die "cannot read input file (or empty): $f"; done
+[ "$R1" != "$R2" ] || die "R1 and R2 are the same"
+ls "$IDX".1.bt2 >/dev/null 2>&1 || ls "$IDX".1.bt2l >/dev/null 2>&1 || die "no bowtie2 index at $IDX (expected $IDX.1.bt2 or .1.bt2l)"
+OUTDIR=$(dirname -- "$OUT")
+[ -d "$OUTDIR" ] && [ -w "$OUTDIR" ] || die "output directory $OUTDIR does not exist or is not writable"
+[ -d "$TMPD" ] && [ -w "$TMPD" ] || die "temporary directory $TMPD is not writable"
+LOGDIR=${LOGDIR:-$OUTDIR}
+mkdir -p "$LOGDIR" || die "cannot create log directory $LOGDIR"
+BASE=$(basename -- "$OUT"); BASE=${BASE%.rrm}
+
+# Trimmomatic command
+if [ -z "$TRIMMO_CMD" ]; then
+    if command -v trimmomatic >/dev/null; then TRIMMO_CMD=trimmomatic
+    elif [ -n "${TRIMMOMATIC_JAR:-}" ] && [ -r "$TRIMMOMATIC_JAR" ]; then TRIMMO_CMD="java -Xmx500m -jar $TRIMMOMATIC_JAR"
+    else die "Trimmomatic not found: install it, set TRIMMOMATIC_JAR, or pass --trimmomatic"
+    fi
+fi
+read -r -a TRIMMO <<< "$TRIMMO_CMD"
+TRIMMO_VERSION=$( ("${TRIMMO[@]}" -version 2>/dev/null || true) | awk 'NR==1')
+[ -n "$TRIMMO_VERSION" ] || die "cannot run Trimmomatic ($TRIMMO_CMD -version failed)"
+BT2_VERSION=$( (bowtie2 --version 2>/dev/null || true) | awk 'NR==1{print $NF}')
+[ -n "$BT2_VERSION" ] || die "cannot run bowtie2 --version"
+RR_VERSION=$(readreplay version | awk '{print $2}')
+
+# adapters and trimming steps (KneadData 0.12 defaults)
+first_read_length() {   # length of the first sequence in a (gzipped) FASTQ
+    local n
+    n=$( (gzip -cdf -- "$1" 2>/dev/null || true) | head -n 2 | tail -n 1 | tr -d '\r\n' | wc -c)
+    [ "$n" -gt 0 ] || die "cannot read the first read of $1"
+    echo "$n"
+}
+if [ -z "$TRIM_OPTS" ]; then
+    RL=$(first_read_length "${F1[0]}")
+    MINLEN=$(( RL * 50 / 100 ))
+    case "$SRC" in
+        none) TRIM_OPTS="SLIDINGWINDOW:4:20 MINLEN:$MINLEN" ;;
+        NexteraPE|TruSeq2|TruSeq3)
+            if [ -z "$ADAPTERS" ]; then
+                for d in "$(dirname "$(command -v trimmomatic 2>/dev/null || echo /nonexistent)")/../share/trimmomatic"*/adapters \
+                         "${TRIMMOMATIC_JAR:+$(dirname "$TRIMMOMATIC_JAR")/adapters}" /usr/share/trimmomatic; do
+                    [ -n "$d" ] && [ -r "$d/$SRC-PE.fa" ] && { ADAPTERS="$d/$SRC-PE.fa"; break; }
+                done
+                [ -n "$ADAPTERS" ] || die "adapter file $SRC-PE.fa not found; pass --adapters"
+            fi
+            [ -r "$ADAPTERS" ] || die "cannot read adapter file $ADAPTERS"
+            TRIM_OPTS="MINLEN:60 ILLUMINACLIP:$ADAPTERS:2:30:10:8:TRUE SLIDINGWINDOW:4:20 MINLEN:$MINLEN" ;;
+        *) die "--sequencer-source must be NexteraPE, TruSeq2, TruSeq3 or none" ;;
+    esac
+fi
+case " $TRIM_OPTS " in
+    *" HEADCROP:"*|*" LEADING:"*|*" CROP:"*|*" TOPHRED"*|*" AVGQUAL:"*) ;;   # allowed; recorded in the mask
+esac
+read -r -a TRIM_ARGS <<< "$TRIM_OPTS"
+read -r -a BT2_ARGS <<< "$BT2_OPTS"
+for a in "${BT2_ARGS[@]}"; do
+    case "$a" in -k|-a|--un*|--al*|-S|-1|-2|-U|-x|--reorder|-p|--threads|--phred64)
+        die "--bowtie2-options must not contain $a (set by $PROG)" ;; esac
+done
+for a in "${TRIM_ARGS[@]}"; do case "$a" in TOPHRED64) die "TOPHRED64 would change qualities; not supported" ;; esac; done
+
+ADAPTER_MD5=""
+[ -n "$ADAPTERS" ] && ADAPTER_MD5=$(md5sum < "$ADAPTERS" | cut -c1-32)
+IDXFILE="$IDX.1.bt2"; [ -e "$IDXFILE" ] || IDXFILE="$IDX.1.bt2l"
+IDXSIZE=$(stat -c %s "$IDXFILE")
+
+# ---------------- provenance recorded inside the mask ----------------
+W=$(mktemp -d "$TMPD/readreplay-clean.XXXXXX") || die "cannot create temporary directory in $TMPD"
+PIDS=()
+cleanup() {
+    local p
+    for p in "${PIDS[@]:-}"; do [ -n "$p" ] && kill "$p" 2>/dev/null || true; done
+    rm -rf -- "$W"
+}
+trap cleanup EXIT
+trap 'die "interrupted"' INT TERM
+
+js() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1" 2>/dev/null || printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
+cat > "$W/meta.json" <<EOF
+{"pipeline": "readreplay-clean", "pipeline_version": $(js "$VERSION"),
+ "compatible_with": "KneadData 0.12 (Trimmomatic, bowtie2 single-end, strict pair removal, no TRF)",
+ "trimming": {"tool": "Trimmomatic", "version": $(js "$TRIMMO_VERSION"), "steps": $(js "$TRIM_OPTS"),
+              "adapter_file": $(js "$(basename -- "${ADAPTERS:-none}")"), "adapter_md5": $(js "$ADAPTER_MD5"), "phred": 33},
+ "host_removal": {"tool": "bowtie2", "version": $(js "$BT2_VERSION"), "options": $(js "$BT2_OPTS --phred33"),
+                  "index": $(js "$(basename -- "$IDX")"), "index_first_file_bytes": $IDXSIZE, "pair_mode": "strict"}}
+EOF
+
+# ---------------- streaming run ----------------
+mkfifo "$W/raw1" "$W/raw2" "$W/trim1" "$W/trim2"
+TLOG=$LOGDIR/$BASE.trimmomatic.log
+BLOG=$LOGDIR/$BASE.bowtie2.log
+log "Trimmomatic $TRIMMO_VERSION: $TRIM_OPTS"
+log "bowtie2 $BT2_VERSION: $BT2_OPTS against $(basename -- "$IDX"), $THREADS threads"
+
+# 1. raw pairs with KneadData-style names (<name>#0/1, #0/2) into Trimmomatic
+readreplay apply -q --names kneaddata --no-size-check -1 "$W/raw1" -2 "$W/raw2" - "$R1" "$R2" &
+P_RAW=$!; PIDS+=("$P_RAW")
+# 2. Trimmomatic; unpaired survivors are not part of KneadData's paired output
+"${TRIMMO[@]}" PE -threads "$THREADS" -phred33 "$W/raw1" "$W/raw2" "$W/trim1" /dev/null "$W/trim2" /dev/null \
+    "${TRIM_ARGS[@]}" > "$TLOG" 2>&1 &
+P_TRIM=$!; PIDS+=("$P_TRIM")
+# 3. trimmed pairs interleaved -> bowtie2 single-end (as KneadData) -> mask (+ optional cleaned output)
+EMIT_ARGS=()
+[ -n "$EMIT" ] && EMIT_ARGS=(--emit "$EMIT" --names "$NAMES")
+[ -n "$EMIT1" ] && EMIT_ARGS=(-1 "$EMIT1" -2 "$EMIT2" --names "$NAMES")
+SJSON=$W/stats.json
+set +e
+readreplay apply -q --names kneaddata - "$W/trim1" "$W/trim2" \
+  | bowtie2 -p "$THREADS" --reorder --no-hd "${BT2_ARGS[@]}" --phred33 -x "$IDX" -U - 2> "$BLOG" \
+  | readreplay from-sam -o "$OUT" --meta "$W/meta.json" --stats "$SJSON" "${EMIT_ARGS[@]}" "$R1" "$R2"
+ST=("${PIPESTATUS[@]}")
+wait "$P_TRIM"; S_TRIM=$?
+wait "$P_RAW"; S_RAW=$?
+set -e
+PIDS=()
+fail=""
+[ "$S_RAW" -eq 0 ] || fail="$fail raw-reader($S_RAW)"
+[ "$S_TRIM" -eq 0 ] || fail="$fail trimmomatic($S_TRIM, see $TLOG)"
+[ "${ST[0]}" -eq 0 ] || fail="$fail interleave(${ST[0]})"
+[ "${ST[1]}" -eq 0 ] || fail="$fail bowtie2(${ST[1]}, see $BLOG)"
+[ "${ST[2]}" -eq 0 ] || fail="$fail from-sam(${ST[2]})"
+if [ -n "$fail" ]; then
+    rm -f -- "$OUT"
+    die "failed:$fail"
+fi
+grep -q "TrimmomaticPE: Completed successfully" "$TLOG" || { rm -f -- "$OUT"; die "Trimmomatic did not report success (see $TLOG)"; }
+
+# sanity checks: counts reported by Trimmomatic and bowtie2 must match the mask
+NIN=$(sed -n 's/^Input Read Pairs: \([0-9]*\) Both Surviving: \([0-9]*\).*/\1 \2/p' "$TLOG")
+read -r T_IN T_BOTH <<< "$NIN"
+NB2=$(awk '/reads; of these:/{print $1; exit}' "$BLOG")
+read -r J_RAW J_SAM <<< "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["pairs_raw"], d["pairs_after_trimming"])' "$SJSON" 2>/dev/null \
+                        || sed -n 's/.*"pairs_raw": \([0-9]*\), "pairs_after_trimming": \([0-9]*\).*/\1 \2/p' "$SJSON")"
+[ "${T_IN:-x}" = "$J_RAW" ] || { rm -f -- "$OUT"; die "Trimmomatic read ${T_IN:-?} pairs, readreplay $J_RAW"; }
+[ "${T_BOTH:-x}" = "$J_SAM" ] || { rm -f -- "$OUT"; die "Trimmomatic kept ${T_BOTH:-?} pairs, the SAM had $J_SAM"; }
+[ "${NB2:-x}" = "$((2 * J_SAM))" ] || { rm -f -- "$OUT"; die "bowtie2 aligned ${NB2:-?} reads, expected $((2 * J_SAM))"; }
+
+if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
+log "done: $(basename -- "$OUT")"

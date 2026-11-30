@@ -1,0 +1,165 @@
+/* readreplay - rebuild cleaned sequencing reads from raw reads plus a compact edit record.
+ * Shared declarations. */
+#ifndef RR_H
+#define RR_H
+
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <pthread.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+
+#define RR_VERSION "0.1.0"
+#define RR_FORMAT_VERSION 1u
+
+/* ---------------- util.c ---------------- */
+extern const char *rr_cmd;                   /* current subcommand, used in messages */
+void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+void *xmalloc(size_t n);
+void *xcalloc(size_t n, size_t s);
+void *xrealloc(void *p, size_t n);
+char *xstrdup(const char *s);
+char *read_text_file(const char *path, size_t max_bytes);
+void iso_time_now(char out[32]);
+const char *base_name(const char *path);
+void json_str(FILE *f, const char *s);       /* writes a JSON string literal */
+
+typedef struct { uint8_t *d; size_t n, cap; } buf_t;
+void buf_put(buf_t *b, const void *p, size_t n);
+void buf_byte(buf_t *b, uint8_t c);
+void buf_free(buf_t *b);
+
+/* ---------------- md5.c ---------------- */
+typedef struct { uint32_t a, b, c, d; uint64_t len; uint8_t buf[64]; } md5_t;
+void md5_init(md5_t *m);
+void md5_update(md5_t *m, const void *p, size_t n);
+void md5_hex(md5_t *m, char out[33]);
+
+/* ---------------- hash.c ---------------- */
+typedef struct { uint64_t a, b; } key128_t;
+key128_t hash128(const void *p, size_t n);
+
+typedef struct { key128_t k; uint32_t len, crc; } hent_t;   /* len bit 31 = used flag */
+typedef struct { hent_t *e; uint64_t cap, n; } htab_t;
+void ht_init(htab_t *t, uint64_t expect);
+int ht_insert(htab_t *t, key128_t k, uint32_t len, uint32_t crc); /* 0 = duplicate */
+hent_t *ht_find(htab_t *t, key128_t k);
+void ht_free(htab_t *t);
+
+/* ---------------- fastq.c ---------------- */
+/* Offsets into block data. h: name (after '@'); hl: full header length without CR;
+ * tl: length of the first token; s/sl: sequence; q: quality (length sl). */
+typedef struct { uint32_t h, hl, tl, s, sl, q; } rec_t;
+typedef struct block { char *d; size_t len, cap; rec_t *r; int n, rcap; } block_t;
+
+#define RR_QN 6
+typedef struct {
+    block_t *slot[RR_QN]; int head, cnt;
+    pthread_mutex_t mu; pthread_cond_t nf, ne;
+} queue_t;
+
+typedef struct { char *path; uint64_t size; char md5[33]; } srcfile_t;
+
+typedef struct {
+    int mate, nfiles, want_md5;
+    srcfile_t *files;
+    queue_t full, empty;
+    uint64_t nrec;
+    pthread_t th;
+    int started;
+} reader_t;
+
+/* spec: one file or several joined with ';' (read in this order, as one stream) */
+void reader_start(reader_t *R, const char *spec, int mate, int want_md5);
+block_t *reader_next(reader_t *R);          /* NULL at end of input */
+void reader_release(reader_t *R, block_t *b);
+void reader_join(reader_t *R);
+
+/* Lockstep iteration over read pairs with name check. */
+typedef struct {
+    reader_t r[2];
+    block_t *b[2];
+    int i[2];
+    uint64_t n;
+} pairs_t;
+void pairs_open(pairs_t *P, const char *spec1, const char *spec2, int want_md5);
+/* returns 0 at end; dies if mates disagree in names or number */
+int pairs_next(pairs_t *P, const block_t **b1, const rec_t **r1, const block_t **b2, const rec_t **r2);
+void pairs_close(pairs_t *P);
+
+/* name core: first token without a trailing #0/1, #0/2, /1 or /2 */
+size_t name_core_len(const char *h, size_t tl);
+int single_open_check(const char *spec);    /* 1 if spec names regular files only */
+
+/* ---------------- out.c ---------------- */
+typedef struct { FILE *f; char *b; size_t n, cap, unit; int fifo; } out_t;
+enum { NAMES_KNEADDATA = 0, NAMES_PLAIN = 1, NAMES_CORE = 2 };
+typedef struct {
+    out_t o1, o2; int split, active, names;
+    FILE *f1, *f2;
+} writer_t;
+/* path1 == NULL: interleaved to path0 ("-" = stdout); otherwise split outputs. active=0: discard */
+void writer_open(writer_t *W, const char *path0, const char *path1, const char *path2, int names, int active);
+void writer_pair(writer_t *W, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
+                 const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2);
+void writer_close(writer_t *W);
+int parse_names(const char *s);
+
+/* ---------------- mask.c ---------------- */
+enum {
+    SEC_KEEP = 1, SEC_TRIM3_R1 = 2, SEC_TRIM3_R2 = 3, SEC_TRIM5_R1 = 4, SEC_TRIM5_R2 = 5,
+    SEC_RAWFILES = 16, SEC_META = 17
+};
+typedef struct {
+    uint64_t n_raw, n_kept, bases[2];
+    uint32_t dseq[2], dqual[2];
+    uint8_t *keep; size_t keep_len;          /* bitfield, LSB first */
+    uint32_t *t3[2], *t5[2];                 /* per kept pair; NULL = all zero */
+    char *rawfiles, *meta;                   /* NUL-terminated text or NULL */
+    uint64_t file_size;
+    uint64_t stored[32];                     /* stored size per section id (< 32), for info */
+} mask_t;
+
+void mask_read(const char *path, mask_t *M);
+void mask_free(mask_t *M);
+
+/* Incremental builder used by derive and from-sam. */
+typedef struct {
+    uint64_t n_raw, n_kept, bases[2];
+    uint32_t dseq[2], dqual[2];
+    buf_t keep, t3[2], t5[2];
+    uint8_t cur;
+    int any5[2], any3[2];
+    uint64_t n_trimmed[2];
+} mbuild_t;
+void mb_init(mbuild_t *B);
+void mb_drop(mbuild_t *B);
+void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
+             const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2);
+/* finalises bit field and writes the file atomically (path.tmp + rename) */
+uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const char *meta);
+void mb_free(mbuild_t *B);
+
+char *rawfiles_tsv(pairs_t *P, int with_md5);
+char *build_meta(const char *method, int argc, char **argv, const char *user_meta_path);
+
+/* digest update shared by builder and apply */
+static inline uint32_t rr_crc(uint32_t c, const void *p, size_t n);
+
+/* ---------------- commands ---------------- */
+int cmd_apply(int argc, char **argv);
+int cmd_verify(int argc, char **argv);
+int cmd_derive(int argc, char **argv);
+int cmd_from_sam(int argc, char **argv);
+int cmd_info(int argc, char **argv);
+
+#include <zlib.h>
+static inline uint32_t rr_crc(uint32_t c, const void *p, size_t n) {
+    while (n > (1u << 30)) { c = (uint32_t)crc32(c, p, 1u << 30); p = (const char *)p + (1u << 30); n -= 1u << 30; }
+    return (uint32_t)crc32(c, p, (uInt)n);
+}
+
+#endif
