@@ -27,6 +27,9 @@ decompressing a FASTQ file.
 - **Self-describing.** The mask stores size and MD5 of the raw files, the trimming steps, the
   host index and tool versions.
 
+Developed at the Department of Microbial Immune Regulation, Helmholtz Centre for Infection
+Research (HZI), Braunschweig, Germany (see [Author and contact](#author-and-contact)).
+
 ## Installation
 
 Requirements: a C compiler and zlib. For `readreplay-clean`: bowtie2, Trimmomatic (Java) and bash.
@@ -157,11 +160,11 @@ Deliberate differences:
 
 *Evaluation on public, not yet host-filtered human and mouse gut metagenomes is in progress.*
 
-## Author
+## Author and contact
 
-Till Robin Lesker ([@tillrobin](https://github.com/tillrobin)), Helmholtz Centre for Infection Research
-(HZI), Braunschweig, Germany. readreplay is a personal side project and not an official HZI
-product.
+readreplay is developed by Till Robin Lesker ([@tillrobin](https://github.com/tillrobin)),
+Department of Microbial Immune Regulation, Helmholtz Centre for Infection Research (HZI),
+Braunschweig, Germany. Questions, bug reports and suggestions: please open an issue.
 
 ## Citation
 
