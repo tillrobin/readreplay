@@ -140,9 +140,11 @@ byte-identical apart from order, which is checked in the test suite:
 Deliberate differences:
 
 - readreplay writes pairs in raw-read order; KneadData's paired files are in a different order.
-- Read headers with comments (`@name 1:N:0:ACGT`): KneadData 0.12 replaces the space with `.`,
-  after which R1 and R2 names no longer match and **all reads end up as orphans** (empty paired
-  output). readreplay pairs reads by the first token of the name, like most tools.
+- Read headers with Casava 1.8 comments as written by bcl2fastq (`@name 1:N:0:ACGT` and
+  `@name 2:N:0:ACGT`): KneadData 0.12 replaces the space with `.`, after which R1 and R2 names no
+  longer match and **all reads end up as orphans** (empty paired output). Files downloaded from
+  ENA/SRA are not affected, because their headers differ only in the last character.
+  readreplay pairs reads by the first token of the name, like most tools.
 - Unpaired survivors (orphans) are not recorded. Tandem-repeat removal (TRF) is not supported.
 
 ## How it works
@@ -158,7 +160,29 @@ Deliberate differences:
 
 ## Benchmarks
 
-*Evaluation on public, not yet host-filtered human and mouse gut metagenomes is in progress.*
+Public paired-end runs as served by ENA (MD5-checked), human stool and mouse gut, none of them
+host-filtered before upload except where noted. For every run, KneadData 0.12.0
+(`--bypass-trf`) and `readreplay-clean` were run with the same Trimmomatic 0.39 and bowtie2 2.5.1
+settings against T2T-CHM13 + HLA (human) or GRCm39 (mouse).
+
+| Data set | Runs | Pairs kept | Identical to KneadData | Mask, bytes per raw pair | gzip cleaned reads / mask |
+|---|---|---|---|---|---|
+| Human stool, NovaSeq 2x151 (PRJEB39223) | 5 | 96 % | yes | 0.27 | 453x |
+| Human stool, HiSeq 4000 2x150 (PRJNA328899) | 5 | 87 % | yes | 0.78 | 134x |
+| Human stool, high host DNA, HiSeq 2500 2x251 (PRJEB26357) | 3 | 39 % | yes | 0.69 | 135x |
+| Mouse gut, NovaSeq 2x150 (PRJEB31298) | 2 | 75 % | yes | 0.31 | 319x |
+| Mouse gut, HiSeq 2x150 (PRJNA549182) | 2 | 87 % | yes | 0.39 | 306x |
+| Mouse gut, NextSeq 2x151 (PRJEB30924) | 2 | 65 % | yes | 0.85 | 116x |
+| Mouse gut, high host DNA (PRJEB39465) | 2 | 52 % | yes | 0.62 | 116x |
+
+Medians per data set. "Identical" means the same reads, sequences and qualities in each mate
+(compared after sorting, because KneadData changes the order). Masks derived from the KneadData
+output with `readreplay derive` were identical to those written by `readreplay-clean`.
+
+- **First run:** `readreplay-clean` needed a median of a third of KneadData's wall-clock time
+  (KneadData's input preparation not included) at similar CPU time, without intermediate files.
+- **Replay:** `readreplay apply` needed 19–47 CPU seconds per 10 million raw pairs, about 1.6 times
+  as long as decompressing stored gzipped cleaned reads, which then no longer need to be kept.
 
 ## Author and contact
 
