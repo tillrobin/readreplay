@@ -16,6 +16,10 @@ readreplay: $(OBJ)
 src/%.o: src/%.c src/rr.h
 	$(CC) $(CFLAGS) -c -o $@ $<
 
+static:
+	$(MAKE) clean
+	$(MAKE) LDFLAGS="-static"
+
 test: readreplay
 	bash tests/run_tests.sh
 
@@ -28,4 +32,4 @@ check: test
 clean:
 	rm -f readreplay $(OBJ)
 
-.PHONY: all test install clean
+.PHONY: all static test check install clean

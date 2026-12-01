@@ -37,7 +37,7 @@ Requirements: a C compiler and zlib. For `readreplay-clean`: bowtie2, Trimmomati
 ```bash
 git clone https://github.com/tillrobin/readreplay.git
 cd readreplay
-make            # builds ./readreplay
+make            # builds ./readreplay (make static: a statically linked binary)
 make test       # synthetic data; uses bowtie2/Trimmomatic/KneadData if installed
 make install PREFIX=$HOME/.local
 ```
@@ -124,8 +124,10 @@ overview to `results/readreplay_summary.tsv`. Every mask is verified against the
 it has been written (`--verify false` to skip). With `--mode derive` and the extra columns
 `clean_1,clean_2`, masks are made from existing cleaned reads instead.
 
-Until the container image is published, build it locally with
-`docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.1.0 .` or use `-profile conda`.
+The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic.
+To build it yourself: `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.1.1 .`
+With `-profile conda`, bowtie2 and Trimmomatic come from Bioconda and readreplay must be installed
+and in `PATH` (`make install`).
 
 ## Compatibility with KneadData
 
