@@ -142,8 +142,9 @@ Deliberate differences:
 - readreplay writes pairs in raw-read order; KneadData's paired files are in a different order.
 - Read headers with Casava 1.8 comments as written by bcl2fastq (`@name 1:N:0:ACGT` and
   `@name 2:N:0:ACGT`): KneadData 0.12 replaces the space with `.`, after which R1 and R2 names no
-  longer match and **all reads end up as orphans** (empty paired output). Files downloaded from
-  ENA/SRA are not affected, because their headers differ only in the last character.
+  longer match and **all reads end up as orphans** (empty paired output). The 21 ENA downloads
+  in the benchmark were not affected; the problem concerns FASTQ files straight from the
+  sequencer.
   readreplay pairs reads by the first token of the name, like most tools.
 - Unpaired survivors (orphans) are not recorded. Tandem-repeat removal (TRF) is not supported.
 
