@@ -1,0 +1,10 @@
+readreplay
+src/*.o
+*.rrm
+work/
+.nextflow*
+results/
+__pycache__/
+results_*/
+testdata/
+stubdata/
