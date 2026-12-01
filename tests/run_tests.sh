@@ -94,6 +94,38 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     else
         skip "KneadData not installed: equivalence test"
     fi
+    # ---------- masks from other host-removal tools (derive) ----------
+    IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
+    zcat "${L1[@]}" > o_raw_1.fq; zcat "${L2[@]}" > o_raw_2.fq
+    seqqual() { zcat -f "$1" | awk 'NR%4==2{s=$0} NR%4==0{print s"\t"$0}' | sort | md5sum; }
+    other_tool() { # name, cleaned R1, cleaned R2
+        if readreplay derive -q -o "o_$1.rrm" "$R1" "$R2" "$2" "$3" 2> "o_$1.err"; then
+            readreplay apply -q -1 "o_$1_a1.fq" -2 "o_$1_a2.fq" "o_$1.rrm" "$R1" "$R2"
+            if [ "$(seqqual "$2")" = "$(seqqual "o_$1_a1.fq")" ] && [ "$(seqqual "$3")" = "$(seqqual "o_$1_a2.fq")" ]; then
+                ok "$1: derive + apply == tool output (sorted sequence+quality)"
+            else bad "$1: replay differs from tool output"; fi
+        else bad "$1: derive failed ($(tail -1 "o_$1.err"))"; fi
+    }
+    if command -v hostile >/dev/null && command -v samtools >/dev/null; then
+        if hostile clean --fastq1 o_raw_1.fq --fastq2 o_raw_2.fq --index host --aligner bowtie2 --airplane \
+             -o o_hostile --force > o_hostile.json 2> o_hostile.log; then
+            other_tool hostile o_hostile/o_raw_1.clean_1.fastq.gz o_hostile/o_raw_2.clean_2.fastq.gz
+            hostile clean --fastq1 o_raw_1.fq --fastq2 o_raw_2.fq --index host --aligner bowtie2 --airplane \
+                -o o_hostile_rn --rename --force > /dev/null 2>&1
+            expect_fail "hostile --rename: derive refuses renamed reads" "renaming" \
+                readreplay derive -q -o x.rrm "$R1" "$R2" o_hostile_rn/o_raw_1.clean_1.fastq.gz o_hostile_rn/o_raw_2.clean_2.fastq.gz
+        else bad "hostile run failed (see $W/o_hostile.log)"; fi
+    else
+        skip "Hostile/samtools not installed: derive from Hostile output"
+    fi
+    if command -v deacon >/dev/null; then
+        if deacon index build host.fa > o_host.idx 2> o_deacon.log \
+             && deacon filter -q -d o_host.idx o_raw_1.fq o_raw_2.fq -o o_deacon_1.fq -O o_deacon_2.fq 2>> o_deacon.log; then
+            other_tool deacon o_deacon_1.fq o_deacon_2.fq
+        else bad "deacon run failed (see $W/o_deacon.log)"; fi
+    else
+        skip "Deacon not installed: derive from Deacon output"
+    fi
     # ---------- failure cases ----------
     expect_fail "swapped R1/R2 are rejected" "swapped|differ|checksum|size" readreplay apply -q -o /dev/null s.rrm "$R2" "$R1"
     expect_fail "swapped R1/R2 without size check fail on checksum" "checksum|exceed|differ" \

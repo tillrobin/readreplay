@@ -9,6 +9,10 @@
   - lanes are grouped in samplesheet order without the `sort: false` argument, which recent
     Nextflow versions reject;
   - masks record the original raw file names.
+- `derive` explains that cleaned reads are matched by name when pairs are not found (e.g. after
+  renaming by the cleaning tool).
+- Tested: masks derived from Hostile 2.0.2 and Deacon 0.20.0 output replay their output exactly
+  (README section "Masks from other host-removal tools"); README section "Related work".
 - `make static` builds a statically linked binary.
 - The container image is built by a GitHub workflow; release archives contain the static binary.
 

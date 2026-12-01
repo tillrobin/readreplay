@@ -150,6 +150,22 @@ Deliberate differences:
   readreplay pairs reads by the first token of the name, like most tools.
 - Unpaired survivors (orphans) are not recorded. Tandem-repeat removal (TRF) is not supported.
 
+## Masks from other host-removal tools
+
+`readreplay derive` works with the output of any tool that keeps or drops whole read pairs and,
+at most, trims bases at either end, provided that the original read names are kept. The test
+suite checks this for two dedicated host-removal tools (on synthetic data):
+
+| Tool | Tested version | Replay equals tool output | Note |
+|---|---|---|---|
+| [Hostile](https://github.com/bede/hostile) | 2.0.2 | yes | not with `--rename` |
+| [Deacon](https://github.com/bede/deacon) | 0.20.0 | yes | not with `--rename` |
+
+Options that replace read names with numbers (`--rename` in both tools) make the cleaned reads
+impossible to match to the raw reads; `derive` then stops with an error and writes no mask.
+Tools that change bases, such as masking reads with `N` or correcting bases in overlapping mates,
+cannot be represented by a mask either.
+
 ## How it works
 
 1. Raw pairs are renamed in a stream (`name#0/1`, `name#0/2`) and piped into Trimmomatic.
@@ -188,6 +204,34 @@ output with `readreplay derive` were identical to those written by `readreplay-c
   time (median ratio 1.04, range 0.66 to 1.66), and wrote no intermediate files.
 - **Replay:** `readreplay apply` needed 19–47 CPU seconds per 10 million raw pairs, about 1.6 times
   as long as decompressing stored gzipped cleaned reads, which then no longer need to be kept.
+
+## Related work
+
+To our knowledge no other tool stores cleaning as a compact, verifiable mask over the raw reads,
+but several parts of the idea exist elsewhere:
+
+- **Sequence Read Archive.** SRA runs can carry per-read clip positions and filter flags next to
+  the raw reads, and the SRA Toolkit applies them on export (`fastq-dump --clip --read-filter pass`).
+  This is tied to the SRA format and does not cover host removal done afterwards.
+- **Picard `MarkIlluminaAdapters` and `SamToFastq`.** Adapter positions are written as a tag
+  (`XT`) on reads kept in an unmapped BAM, and `SamToFastq --CLIPPING_ATTRIBUTE XT
+  --CLIPPING_ACTION X` trims at that position when the FASTQ is written
+  ([GATK documentation](https://gatk.broadinstitute.org/hc/en-us/articles/360036734151-SamToFastq-Picard)).
+  One 3' position per read, no filter and no checksum.
+- **Bit vectors for read subsets.** COMMET represents a filtered or subsampled read set as one bit
+  per read of the original set ([Maillet et al., 2014](https://doi.org/10.1109/BIBM.2014.6999135)),
+  the same idea as the keep bitfield in a readreplay mask.
+- **Lists of read names**, applied with e.g. `seqkit grep`, are the usual stop-gap: one full name
+  per read instead of one bit, no trimming and no check that the raw files are the right ones.
+- **Compression.** Genozip co-compresses a BAM with the FASTQ files it came from
+  ([Lan et al., 2023](https://doi.org/10.1101/2023.07.07.548069)), and reference-based FASTQ
+  compressors store reads as differences to a genome. Both reduce redundancy but do not describe a
+  cleaning step.
+- **Host-removal tools** such as [Hostile](https://doi.org/10.1093/bioinformatics/btad728),
+  [Deacon](https://doi.org/10.1101/2025.06.09.658732) and NCBI's
+  [sra-human-scrubber](https://github.com/ncbi/sra-human-scrubber) write cleaned FASTQ files.
+  They are complementary: their output can be turned into a mask with `readreplay derive`
+  (see above).
 
 ## Author and contact
 

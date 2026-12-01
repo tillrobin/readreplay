@@ -135,8 +135,9 @@ int cmd_derive(int argc, char **argv) {
     buf_free(&tmp);
     if (B.n_kept != L[0].n) {
         uint64_t miss = L[0].n - B.n_kept;
-        die("%llu cleaned pairs were not found in the raw input%s", (unsigned long long)miss,
-            style == STYLE_TOKEN ? " (if the raw headers contain spaces and the cleaned names contain '.', try --name-style kneaddata)" : "");
+        die("%llu cleaned pairs were not found in the raw input; reads are matched by name, so the cleaning tool "
+            "must keep the original read names (no renaming)%s", (unsigned long long)miss,
+            style == STYLE_TOKEN ? "; if the raw headers contain spaces and the cleaned names contain '.', try --name-style kneaddata" : "");
     }
     char *raw = rawfiles_tsv(&P, want_md5);
     uint64_t bytes = mb_write(&B, out, raw, metatxt);

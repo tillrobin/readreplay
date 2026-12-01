@@ -12,7 +12,9 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q zlib1g-dev bowtie2 trimmomatic python3-pip
-          pip install --break-system-packages kneaddata==0.12.0
+          pip install --break-system-packages kneaddata==0.12.0 hostile==2.0.2
+          sudo apt-get install -y -q samtools
+          RUSTFLAGS="-C target-cpu=native" cargo install --locked --quiet deacon --version 0.20.0
       - name: Build
         run: make CFLAGS="-O2 -Werror"
       - name: Tests (incl. KneadData 0.12 equivalence)
