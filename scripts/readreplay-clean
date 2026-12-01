@@ -34,6 +34,7 @@ optional:
   --log-dir DIR        keep Trimmomatic and bowtie2 logs here (default: next to the mask)
   --tmpdir DIR         where the named pipes are created (default: \$TMPDIR or /tmp)
   -h, --help           this help
+  -V, --version        print the version
 EOF
 }
 
@@ -67,6 +68,7 @@ while [ $# -gt 0 ]; do
         --log-dir) LOGDIR=$2; shift 2 ;;
         --tmpdir) TMPD=$2; shift 2 ;;
         -h|--help) usage; exit 0 ;;
+        -V|--version) echo "readreplay-clean $VERSION"; exit 0 ;;
         *) usage >&2; die "unknown argument: $1" ;;
     esac
 done
