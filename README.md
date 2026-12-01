@@ -142,7 +142,7 @@ Deliberate differences:
 - readreplay writes pairs in raw-read order; KneadData's paired files are in a different order.
 - Read headers with Casava 1.8 comments as written by bcl2fastq (`@name 1:N:0:ACGT` and
   `@name 2:N:0:ACGT`): KneadData 0.12 replaces the space with `.`, after which R1 and R2 names no
-  longer match and **all reads end up as orphans** (empty paired output). The 21 ENA downloads
+  longer match and **all reads end up as orphans** (empty paired output). The 24 ENA downloads
   in the benchmark were not affected; the problem concerns FASTQ files straight from the
   sequencer.
   readreplay pairs reads by the first token of the name, like most tools.
@@ -171,6 +171,7 @@ settings against T2T-CHM13 + HLA (human) or GRCm39 (mouse).
 | Human stool, NovaSeq 2x151 (PRJEB39223) | 5 | 96 % | yes | 0.27 | 453x |
 | Human stool, HiSeq 4000 2x150 (PRJNA328899) | 5 | 87 % | yes | 0.78 | 134x |
 | Human stool, high host DNA, HiSeq 2500 2x251 (PRJEB26357) | 3 | 39 % | yes | 0.69 | 135x |
+| Human stool, host-depleted before upload (PRJNA339914) | 3 | 96 % | yes | 0.28 | 483x |
 | Mouse gut, NovaSeq 2x150 (PRJEB31298) | 2 | 75 % | yes | 0.31 | 319x |
 | Mouse gut, HiSeq 2x150 (PRJNA549182) | 2 | 87 % | yes | 0.39 | 306x |
 | Mouse gut, NextSeq 2x151 (PRJEB30924) | 2 | 65 % | yes | 0.85 | 116x |
@@ -180,8 +181,9 @@ Medians per data set. "Identical" means the same reads, sequences and qualities 
 (compared after sorting, because KneadData changes the order). Masks derived from the KneadData
 output with `readreplay derive` were identical to those written by `readreplay-clean`.
 
-- **First run:** `readreplay-clean` needed a median of a third of KneadData's wall-clock time
-  (KneadData's input preparation not included) at similar CPU time, without intermediate files.
+- **First run:** `readreplay-clean` was 3.0 times faster than KneadData in wall-clock time
+  (median of 24 runs, range 1.1 to 5.0; KneadData's input preparation not included) at similar CPU
+  time (median ratio 1.04, range 0.66 to 1.66), and wrote no intermediate files.
 - **Replay:** `readreplay apply` needed 19–47 CPU seconds per 10 million raw pairs, about 1.6 times
   as long as decompressing stored gzipped cleaned reads, which then no longer need to be kept.
 
