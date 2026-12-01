@@ -98,6 +98,10 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     expect_fail "swapped R1/R2 are rejected" "swapped|differ|checksum|size" readreplay apply -q -o /dev/null s.rrm "$R2" "$R1"
     expect_fail "swapped R1/R2 without size check fail on checksum" "checksum|exceed|differ" \
         readreplay apply -q --no-size-check -o /dev/null s.rrm "$R2" "$R1"
+    rm -f fail_1.fq fail_2.fq
+    readreplay apply -q --no-size-check -1 fail_1.fq -2 fail_2.fq s.rrm "$R2" "$R1" 2> /dev/null
+    if [ $? -ne 0 ] && [ ! -e fail_1.fq ] && [ ! -e fail_2.fq ]; then ok "failed apply leaves no output files"
+    else bad "failed apply leaves no output files"; fi
     zcat sample_L001_R1.fastq.gz | head -n 4000 | gzip -1 > short_R1.fq.gz
     zcat sample_L001_R2.fastq.gz | head -n 4000 | gzip -1 > short_R2.fq.gz
     expect_fail "truncated raw input is rejected" "pairs|records|file" \

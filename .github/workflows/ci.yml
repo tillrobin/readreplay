@@ -30,7 +30,22 @@ jobs:
       - uses: actions/setup-java@v4
         with: { distribution: temurin, java-version: '17' }
       - uses: nf-core/setup-nextflow@v2
+      - name: Lint (strict syntax)
+        run: nextflow lint .
       - name: Pipeline structure (stub run)
         run: |
-          mkdir -p testdata && touch testdata/host.1.bt2 testdata/sample_L00{1,2}_R{1,2}.fastq.gz
-          nextflow run . -profile test -stub-run
+          mkdir -p stubdata && touch stubdata/host.1.bt2 stubdata/s_L00{1,2}_R{1,2}.fastq.gz
+          nextflow run . -profile test -stub-run --host_index stubdata/host --input tests/samplesheet_stub.csv --outdir results_stub
+      - name: Pipeline on synthetic data (local tools, no container)
+        run: |
+          sudo apt-get update -q && sudo apt-get install -y -q zlib1g-dev bowtie2 trimmomatic
+          make
+          mkdir -p "$HOME/rrbin" && cp readreplay scripts/readreplay-clean "$HOME/rrbin/"
+          printf '#!/bin/sh\nexec java -jar /usr/share/java/trimmomatic.jar "$@"\n' > "$HOME/rrbin/trimmomatic"
+          chmod +x "$HOME/rrbin/"*
+          export PATH="$HOME/rrbin:$PATH"
+          python3 tests/make_synthetic.py testdata --pairs 4000 --lanes 2
+          bowtie2-build -q testdata/host.fa testdata/host
+          nextflow run . -profile test
+          cat results_test/readreplay_summary.tsv
+          awk -F'\t' 'NR > 1 && ($6 != "ok" || $7 != "ok") { bad = 1 } END { exit bad }' results_test/readreplay_summary.tsv

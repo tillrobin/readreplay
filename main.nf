@@ -14,6 +14,11 @@ include { READREPLAY_DERIVE } from './modules/readreplay_derive'
 include { READREPLAY_VERIFY } from './modules/readreplay_verify'
 include { SUMMARY           } from './modules/summary'
 
+def laneFiles(String s) {
+    // one or more files separated by ';' (several lanes of one sample)
+    s.tokenize(';').collect { String x -> file(x, checkIfExists: true) }
+}
+
 def helpMessage() {
     log.info """
     readreplay pipeline ${workflow.manifest.version}
@@ -33,11 +38,14 @@ def helpMessage() {
 }
 
 workflow {
-    if (params.help) { helpMessage(); return }
+    workflow.onComplete = {
+        log.info(workflow.success ? "readreplay: done, results in ${params.outdir}" : "readreplay: failed, see the messages above")
+    }
+    if (params.help) { helpMessage(); exit(0) }
     if (!params.input) { helpMessage(); error "--input is required" }
     if (!(params.mode in ['clean', 'derive'])) error "--mode must be 'clean' or 'derive'"
 
-    rows = Channel.fromPath(params.input, checkIfExists: true)
+    def rows = channel.fromPath(params.input, checkIfExists: true)
         .splitCsv(header: true, strip: true)
         .map { r ->
             if (!r.sample || !r.fastq_1 || !r.fastq_2) error "samplesheet row without sample, fastq_1 or fastq_2: ${r}"
@@ -45,40 +53,38 @@ workflow {
             r
         }
 
+    def masks
+    def stats
     if (params.mode == 'clean') {
         if (!params.host_index) error "--host_index is required in mode clean"
-        def idx = file("${params.host_index}*")
+        def idx = files("${params.host_index}*")
         if (!idx) error "no bowtie2 index files found for prefix ${params.host_index}"
-        samples = rows
+        def samples = rows
             .map { r -> [ r.sample, file(r.fastq_1, checkIfExists: true), file(r.fastq_2, checkIfExists: true) ] }
-            .groupTuple(sort: false)                                  // lanes in samplesheet order
+            .groupTuple()                                             // lanes in samplesheet order (no sorting)
             .map { s, r1, r2 -> [ [id: s], r1, r2 ] }
         READREPLAY_CLEAN(samples, idx, file(params.host_index).name)
         masks = READREPLAY_CLEAN.out.mask
         stats = READREPLAY_CLEAN.out.stats
     } else {
-        samples = rows.map { r ->
+        def samples = rows.map { r ->
             if (!r.clean_1 || !r.clean_2) error "mode derive needs clean_1 and clean_2 for ${r.sample}"
-            def f = { String s -> s.tokenize(';').collect { file(it, checkIfExists: true) } }
-            [ [id: r.sample], f(r.fastq_1), f(r.fastq_2), file(r.clean_1, checkIfExists: true), file(r.clean_2, checkIfExists: true) ]
+            [ [id: r.sample], laneFiles(r.fastq_1), laneFiles(r.fastq_2), file(r.clean_1, checkIfExists: true), file(r.clean_2, checkIfExists: true) ]
         }
         READREPLAY_DERIVE(samples)
         masks = READREPLAY_DERIVE.out.mask
         stats = READREPLAY_DERIVE.out.stats
     }
 
+    def verified
     if (params.verify) {
-        raw = rows.map { r -> [ r.sample, r.fastq_1.tokenize(';'), r.fastq_2.tokenize(';') ] }
-            .groupTuple(sort: false)
-            .map { s, a, b -> [ s, a.flatten().collect { file(it) }, b.flatten().collect { file(it) } ] }
-        READREPLAY_VERIFY(masks.map { m, f -> [ m.id, m, f ] }.join(raw).map { id, m, f, r1, r2 -> [ m, f, r1, r2 ] })
-        verified = READREPLAY_VERIFY.out.stats.map { m, f -> f }.collect()
+        def raw = rows.map { r -> [ r.sample, r.fastq_1.tokenize(';'), r.fastq_2.tokenize(';') ] }
+            .groupTuple()
+            .map { s, a, b -> [ s, a.flatten().collect { x -> file(x) }, b.flatten().collect { x -> file(x) } ] }
+        READREPLAY_VERIFY(masks.map { m, f -> [ m.id, m, f ] }.join(raw).map { _id, m, f, r1, r2 -> [ m, f, r1, r2 ] })
+        verified = READREPLAY_VERIFY.out.stats.map { _m, f -> f }.collect()
     } else {
-        verified = Channel.value([])
+        verified = channel.value([])
     }
-    SUMMARY(stats.map { m, f -> f }.collect(), verified)
-}
-
-workflow.onComplete {
-    log.info(workflow.success ? "readreplay: done, results in ${params.outdir}" : "readreplay: failed, see the messages above")
+    SUMMARY(stats.map { _m, f -> f }.collect(), verified)
 }

@@ -125,7 +125,7 @@ it has been written (`--verify false` to skip). With `--mode derive` and the ext
 `clean_1,clean_2`, masks are made from existing cleaned reads instead.
 
 The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic.
-To build it yourself: `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.1.1 .`
+To build it yourself: `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.1.2 .`
 With `-profile conda`, bowtie2 and Trimmomatic come from Bioconda and readreplay must be installed
 and in `PATH` (`make install`).
 

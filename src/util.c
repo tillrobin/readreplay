@@ -6,8 +6,19 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 const char *rr_cmd = "readreplay";
+
+/* Regular output files created by this run; removed when the run fails, so that a failed
+ * apply or emit never leaves complete-looking but wrong or partial reads behind. */
+#define RR_MAX_OUT 8
+static char *rr_out[RR_MAX_OUT];
+static int rr_nout;
+
+void rr_remove_on_error(const char *path) {
+    if (rr_nout < RR_MAX_OUT) rr_out[rr_nout++] = strdup(path);
+}
 
 void die(const char *fmt, ...) {
     va_list a;
@@ -16,6 +27,8 @@ void die(const char *fmt, ...) {
     vfprintf(stderr, fmt, a);
     fputc('\n', stderr);
     va_end(a);
+    for (int i = 0; i < rr_nout; i++)
+        if (rr_out[i] && !unlink(rr_out[i])) fprintf(stderr, "readreplay %s: removed incomplete output %s\n", rr_cmd, rr_out[i]);
     exit(1);
 }
 

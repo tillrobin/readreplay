@@ -5,7 +5,7 @@
 # Optionally the cleaned pairs are emitted at the same time (e.g. straight into a profiler).
 set -euo pipefail
 
-VERSION=0.1.1
+VERSION=0.1.2
 PROG=readreplay-clean
 
 usage() {

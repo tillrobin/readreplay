@@ -1,0 +1,3 @@
+sample,fastq_1,fastq_2
+stub,stubdata/s_L001_R1.fastq.gz,stubdata/s_L001_R2.fastq.gz
+stub,stubdata/s_L002_R1.fastq.gz,stubdata/s_L002_R2.fastq.gz

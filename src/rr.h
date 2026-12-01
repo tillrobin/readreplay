@@ -11,12 +11,13 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RR_VERSION "0.1.1"
+#define RR_VERSION "0.1.2"
 #define RR_FORMAT_VERSION 1u
 
 /* ---------------- util.c ---------------- */
 extern const char *rr_cmd;                   /* current subcommand, used in messages */
 void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
+void rr_remove_on_error(const char *path);
 void note(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void *xmalloc(size_t n);
 void *xcalloc(size_t n, size_t s);

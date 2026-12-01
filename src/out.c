@@ -58,6 +58,7 @@ static FILE *wopen(const char *p) {
         f = fd < 0 ? NULL : fdopen(fd, "wb");
     } else {
         f = fopen(p, "wb");
+        if (f && !fstat(fileno(f), &st) && S_ISREG(st.st_mode)) rr_remove_on_error(p);
     }
     if (!f) die("cannot open output %s: %s", p, strerror(errno));
     return f;
