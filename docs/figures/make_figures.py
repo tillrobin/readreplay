@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Benchmark figures for the README, drawn from docs/benchmarks/public_runs.tsv.
+
+    python3 docs/figures/make_figures.py
+
+Writes a light and a dark version of each figure (SVG) next to this script.
+Colours: blue = readreplay, orange = the conventional alternative (KneadData, or reading
+stored gzipped cleaned reads). Marker shape repeats the distinction for colour-blind readers.
+"""
+import csv
+import math
+import os
+import statistics
+import sys
+
+import matplotlib
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.lines import Line2D  # noqa: E402
+from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator  # noqa: E402
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+TSV = os.path.join(HERE, "..", "benchmarks", "public_runs.tsv")
+
+THEMES = {
+    "light": dict(page="#ffffff", text="#191919", text2="#666666", grid="#e5e5e5", axis="#bdbdbd",
+                  rr="#257de0", alt="#f47230", bar="#257de0"),
+    "dark": dict(page="#0d1117", text="#efefef", text2="#9c9c9c", grid="#30363d", axis="#545d68",
+                 rr="#338ced", alt="#e76624", bar="#338ced"),
+}
+
+plt.rcParams.update({
+    "font.family": "DejaVu Sans",
+    "font.size": 9,
+    "svg.fonttype": "path",
+    "svg.hashsalt": "readreplay",
+    "axes.linewidth": 0.8,
+})
+
+
+def load():
+    with open(TSV, newline="") as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    if len(rows) != 24:
+        sys.exit(f"expected 24 runs, found {len(rows)}")
+    num = ["raw_pairs", "kept_pairs", "mask_bytes_per_raw_pair", "gzip_cleaned_to_mask",
+           "kneaddata_wall_s", "readreplay_wall_s", "kneaddata_cpu_s", "readreplay_cpu_s",
+           "gzip_read_cpu_s_per_10M_pairs", "apply_cpu_s_per_10M_pairs"]
+    for r in rows:
+        for k in num:
+            r[k] = float(r[k])
+            if not r[k] > 0:
+                sys.exit(f"{r['run']}: {k} must be > 0")
+        if r["identical_to_kneaddata"] != "yes":
+            sys.exit(f"{r['run']}: not identical to KneadData")
+    if len({r["run"] for r in rows}) != len(rows):
+        sys.exit("duplicate runs")
+    return rows
+
+
+def layout(rows):
+    """y position per run, top to bottom, with a header row per data set."""
+    ys, headers, y = [], [], 0.0
+    last = None
+    for r in rows:
+        if r["project"] != last:
+            if last is not None:
+                y += 0.6
+            headers.append((y, f"{r['data_set']} ({r['project']})"))
+            y += 1.0
+            last = r["project"]
+        ys.append(y)
+        y += 1.0
+    return ys, headers, y
+
+
+def style_axis(ax, th, ymax, log=False):
+    ax.set_ylim(ymax - 0.3, -0.7)
+    ax.yaxis.set_major_locator(NullLocator())
+    for s in ("top", "right", "left"):
+        ax.spines[s].set_visible(False)
+    ax.spines["bottom"].set_color(th["axis"])
+    ax.tick_params(axis="x", colors=th["text2"], labelsize=8, length=3, color=th["axis"])
+    ax.grid(axis="x", color=th["grid"], linewidth=0.6)
+    ax.set_axisbelow(True)
+    ax.set_facecolor("none")
+    if log:
+        ax.set_xscale("log")
+        ax.xaxis.set_minor_locator(NullLocator())
+
+
+def run_labels(ax, rows, ys, headers, th):
+    for y, r in zip(ys, rows):
+        ax.text(-0.02, y, r["run"], transform=ax.get_yaxis_transform(), ha="right", va="center",
+                fontsize=8, color=th["text2"])
+    fig = ax.figure
+    for y, h in headers:
+        # left-aligned at the figure edge; the header row has no data, so it may run into the plot
+        x0 = fig.transFigure.inverted().transform(ax.transData.transform((ax.get_xlim()[0], y)))
+        fig.text(0.012, x0[1], h, ha="left", va="center", fontsize=8.5, color=th["text"],
+                 fontweight="bold", bbox=dict(facecolor=th["page"], edgecolor="none", pad=1.5))
+
+
+def secs(v, _):
+    if v >= 3600:
+        return f"{v / 3600:g} h"
+    if v >= 60:
+        return f"{v / 60:g} min"
+    return f"{v:g} s"
+
+
+def dumbbell(ax, rows, ys, a_key, b_key, th):
+    for y, r in zip(ys, rows):
+        a, b = r[a_key], r[b_key]
+        ax.plot([a, b], [y, y], color=th["axis"], linewidth=2, solid_capstyle="round", zorder=1)
+        ax.scatter([a], [y], s=34, marker="s", color=th["alt"], zorder=3, linewidths=0)
+        ax.scatter([b], [y], s=40, marker="o", color=th["rr"], zorder=3, linewidths=0)
+
+
+def legend(fig, th, alt_label, rr_label, x=0.30, y=0.985):
+    h = [Line2D([], [], marker="s", linestyle="", color=th["alt"], markersize=6, label=alt_label),
+         Line2D([], [], marker="o", linestyle="", color=th["rr"], markersize=6.5, label=rr_label)]
+    leg = fig.legend(handles=h, loc="upper left", bbox_to_anchor=(x, y), ncol=2, frameon=False,
+                     fontsize=9, handletextpad=0.3, columnspacing=1.6)
+    for t in leg.get_texts():
+        t.set_color(th["text"])
+
+
+def fig_runtime(rows, th, out):
+    ys, headers, ymax = layout(rows)
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(9.6, 7.4), sharey=True,
+                                 gridspec_kw=dict(wspace=0.22))
+    fig.subplots_adjust(left=0.17, right=0.93, top=0.90, bottom=0.07)
+    fig.patch.set_alpha(0)
+    dumbbell(a1, rows, ys, "kneaddata_wall_s", "readreplay_wall_s", th)
+    dumbbell(a2, rows, ys, "kneaddata_cpu_s", "readreplay_cpu_s", th)
+    for ax, title in ((a1, "Wall-clock time"), (a2, "CPU time")):
+        style_axis(ax, th, ymax, log=True)
+        ax.xaxis.set_major_formatter(FuncFormatter(secs))
+        ax.set_title(title, loc="left", fontsize=9.5, color=th["text"], fontweight="bold", pad=6)
+    a1.xaxis.set_major_locator(FixedLocator([10, 30, 60, 300, 1200]))
+    a1.set_xlim(8, 2000)
+    a2.xaxis.set_major_locator(FixedLocator([120, 600, 1800, 3600, 7200]))
+    a2.set_xlim(100, 10000)
+    run_labels(a1, rows, ys, headers, th)
+    # speed-up per run, right of the wall-clock panel
+    for y, r in zip(ys, rows):
+        f = r["kneaddata_wall_s"] / r["readreplay_wall_s"]
+        a1.text(1.02, y, f"{f:.1f}x", transform=a1.get_yaxis_transform(), ha="left", va="center",
+                fontsize=7.5, color=th["text2"])
+    for y, r in zip(ys, rows):
+        f = r["readreplay_cpu_s"] / r["kneaddata_cpu_s"]
+        a2.text(1.02, y, f"{f:.2f}", transform=a2.get_yaxis_transform(), ha="left", va="center",
+                fontsize=7.5, color=th["text2"])
+    a1.text(1.02, -0.75, "faster", transform=a1.get_yaxis_transform(), ha="left", va="bottom",
+            fontsize=7.5, color=th["text2"])
+    a2.text(1.02, -0.75, "ratio", transform=a2.get_yaxis_transform(), ha="left", va="bottom",
+            fontsize=7.5, color=th["text2"])
+    legend(fig, th, "KneadData 0.12.0", "readreplay-clean", x=0.17)
+    fig.savefig(out, transparent=True, metadata={"Date": None})
+    plt.close(fig)
+
+
+def fig_evaluation(rows, th, out):
+    ys, headers, ymax = layout(rows)
+    fig, axes = plt.subplots(1, 3, figsize=(9.6, 7.0), sharey=True, gridspec_kw=dict(wspace=0.16))
+    fig.subplots_adjust(left=0.17, right=0.97, top=0.91, bottom=0.07)
+    fig.patch.set_alpha(0)
+    vals = [
+        ([100 * r["kept_pairs"] / r["raw_pairs"] for r in rows], "Pairs kept (%)", False, (0, 100)),
+        ([r["mask_bytes_per_raw_pair"] for r in rows], "Mask size (bytes per raw pair)", False, (0, 1.3)),
+        ([r["gzip_cleaned_to_mask"] for r in rows], "Gzipped cleaned reads / mask", False, (0, 700)),
+    ]
+    for ax, (v, title, log, lim) in zip(axes, vals):
+        ax.barh(ys, v, height=0.62, color=th["bar"], linewidth=0)
+        style_axis(ax, th, ymax, log=log)
+        ax.set_xlim(*lim)
+        ax.set_title(title, loc="left", fontsize=9.5, color=th["text"], fontweight="bold", pad=18)
+        med = statistics.median(v)
+        ax.axvline(med, color=th["text2"], linewidth=1, linestyle=(0, (3, 2)), zorder=4)
+        lab = f"{med:.2f}" if med < 10 else f"{med:.0f}"
+        ax.text(med, -0.75, f" median {lab}", ha="left", va="bottom", fontsize=7.5, color=th["text2"])
+    axes[2].xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g}x"))
+    run_labels(axes[0], rows, ys, headers, th)
+    fig.savefig(out, transparent=True, metadata={"Date": None})
+    plt.close(fig)
+
+
+def fig_replay(rows, th, out):
+    ys, headers, ymax = layout(rows)
+    fig, ax = plt.subplots(figsize=(7.2, 7.0))
+    fig.subplots_adjust(left=0.22, right=0.96, top=0.90, bottom=0.07)
+    fig.patch.set_alpha(0)
+    dumbbell(ax, rows, ys, "gzip_read_cpu_s_per_10M_pairs", "apply_cpu_s_per_10M_pairs", th)
+    style_axis(ax, th, ymax)
+    ax.set_xlim(0, 50)
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g} s"))
+    ax.set_title("CPU time per 10 million raw pairs", loc="left", fontsize=9.5, color=th["text"],
+                 fontweight="bold", pad=6)
+    run_labels(ax, rows, ys, headers, th)
+    h = [Line2D([], [], marker="s", linestyle="", color=th["alt"], markersize=6, label="read stored gzipped cleaned reads"),
+         Line2D([], [], marker="o", linestyle="", color=th["rr"], markersize=6.5, label="readreplay apply (raw reads + mask)")]
+    leg = fig.legend(handles=h, loc="upper left", bbox_to_anchor=(0.02, 0.985), ncol=2, frameon=False,
+                     fontsize=9, handletextpad=0.3, columnspacing=1.6)
+    for t in leg.get_texts():
+        t.set_color(th["text"])
+    fig.savefig(out, transparent=True, metadata={"Date": None})
+    plt.close(fig)
+
+
+def main():
+    rows = load()
+    wall = [r["kneaddata_wall_s"] / r["readreplay_wall_s"] for r in rows]
+    cpu = [r["readreplay_cpu_s"] / r["kneaddata_cpu_s"] for r in rows]
+    print(f"wall-clock speed-up: median {statistics.median(wall):.2f} (range {min(wall):.2f}-{max(wall):.2f})")
+    print(f"CPU ratio readreplay/KneadData: median {statistics.median(cpu):.2f} (range {min(cpu):.2f}-{max(cpu):.2f})")
+    for name, th in THEMES.items():
+        fig_runtime(rows, th, os.path.join(HERE, f"runtime_paired_{name}.svg"))
+        fig_evaluation(rows, th, os.path.join(HERE, f"evaluation_{name}.svg"))
+        fig_replay(rows, th, os.path.join(HERE, f"replay_cost_{name}.svg"))
+    print("written:", ", ".join(sorted(f for f in os.listdir(HERE) if f.endswith(".svg"))))
+
+
+if __name__ == "__main__":
+    main()
