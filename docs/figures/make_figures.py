@@ -22,6 +22,12 @@ from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator  # noqa: 
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TSV = os.path.join(HERE, "..", "benchmarks", "public_runs.tsv")
+MPA_TSV = os.path.join(HERE, "..", "benchmarks", "metaphlan_overhead.tsv")
+
+# Prices for the cost comparison (AWS us-east-1, on-demand, checked December 2026):
+#   S3 Standard storage USD 0.023 per GB-month; EC2 c7i.4xlarge (16 vCPU) USD 0.714 per hour.
+S3_GB_MONTH = 0.023
+VCPU_HOUR = 0.714 / 16
 
 THEMES = {
     "light": dict(page="#ffffff", text="#191919", text2="#666666", grid="#e5e5e5", axis="#bdbdbd",
@@ -45,6 +51,7 @@ def load():
     if len(rows) != 24:
         sys.exit(f"expected 24 runs, found {len(rows)}")
     num = ["raw_pairs", "kept_pairs", "mask_bytes_per_raw_pair", "gzip_cleaned_to_mask",
+           "raw_gzip_bytes", "cleaned_gzip_bytes", "mask_bytes",
            "kneaddata_wall_s", "readreplay_wall_s", "kneaddata_cpu_s", "readreplay_cpu_s",
            "gzip_read_cpu_s_per_10M_pairs", "apply_cpu_s_per_10M_pairs"]
     for r in rows:
@@ -209,13 +216,115 @@ def fig_replay(rows, th, out):
     plt.close(fig)
 
 
+def break_even(r):
+    """Reads per month above which keeping the gzipped cleaned reads in S3 Standard is cheaper
+    than replaying them: monthly storage cost / extra CPU cost of one replay."""
+    extra_cpu_s = (r["apply_cpu_s_per_10M_pairs"] - r["gzip_read_cpu_s_per_10M_pairs"]) * r["raw_pairs"] / 1e7
+    if extra_cpu_s <= 0:
+        sys.exit(f"{r['run']}: replay not more expensive than reading gzip; check the timings")
+    storage = r["cleaned_gzip_bytes"] / 1e9 * S3_GB_MONTH
+    return storage / (extra_cpu_s / 3600 * VCPU_HOUR), storage, extra_cpu_s
+
+
+def fig_break_even(rows, th, out):
+    ys, headers, ymax = layout(rows)
+    fig, ax = plt.subplots(figsize=(7.6, 7.0))
+    fig.subplots_adjust(left=0.22, right=0.95, top=0.91, bottom=0.07)
+    fig.patch.set_alpha(0)
+    v = [break_even(r)[0] for r in rows]
+    # dots on a log axis (a bar length has no meaning on a log scale)
+    ax.hlines(ys, 5, v, color=th["axis"], linewidth=1.5, zorder=1)
+    ax.scatter(v, ys, s=40, marker="o", color=th["rr"], linewidths=0, zorder=3)
+    style_axis(ax, th, ymax, log=True)
+    ax.set_xlim(5, 3000)
+    ax.xaxis.set_major_locator(FixedLocator([10, 30, 100, 300, 1000, 3000]))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:g}"))
+    ax.set_title("Analyses per month before storing cleaned reads pays off", loc="left", fontsize=9.5,
+                 color=th["text"], fontweight="bold", pad=18)
+    lo = min(range(len(v)), key=lambda i: v[i])
+    ax.text(v[lo], ys[lo], f"   {v[lo]:.0f}", ha="left", va="center", fontsize=8, color=th["text"])
+    med = statistics.median(v)
+    ax.axvline(med, color=th["text2"], linewidth=1, linestyle=(0, (3, 2)), zorder=4)
+    ax.text(med, -0.75, f" median {med:.0f}", ha="left", va="bottom", fontsize=7.5, color=th["text2"])
+    run_labels(ax, rows, ys, headers, th)
+    fig.savefig(out, transparent=True, metadata={"Date": None})
+    plt.close(fig)
+
+
+def load_mpa():
+    if not os.path.exists(MPA_TSV):
+        return None
+    with open(MPA_TSV, newline="") as f:
+        m = list(csv.DictReader(f, delimiter="\t"))
+    agg = {}
+    for r in m:
+        k = (r["project"], r["run"])
+        a = agg.setdefault(k, {"project": r["project"], "run": r["run"], "kept_pairs": int(r["kept_pairs"]),
+                               "raw_pairs": int(r["raw_pairs"]), "stored": [], "replay": []})
+        a[r["mode"]].append((float(r["wall_s"]), float(r["cpu_s"])))
+    res = []
+    for a in agg.values():
+        if not a["stored"] or len(a["stored"]) != len(a["replay"]):
+            sys.exit(f"{a['run']}: unpaired MetaPhlAn measurements")
+        for mode in ("stored", "replay"):
+            a[mode + "_wall"] = statistics.mean(x[0] for x in a[mode])
+            a[mode + "_cpu"] = statistics.mean(x[1] for x in a[mode])
+        res.append(a)
+    return res
+
+
+def fig_metaphlan(mrows, th, out):
+    n = len(mrows)
+    fig, axes = plt.subplots(1, 2, figsize=(9.6, 0.62 * n + 1.5), sharey=True, gridspec_kw=dict(wspace=0.3))
+    fig.subplots_adjust(left=0.27, right=0.93, top=1 - 0.75 / (0.62 * n + 1.5), bottom=0.45 / (0.62 * n + 1.5))
+    fig.patch.set_alpha(0)
+    ys = list(range(n))
+    for ax, key, title in ((axes[0], "wall", "MetaPhlAn run, wall-clock time"), (axes[1], "cpu", "MetaPhlAn run, CPU time")):
+        a = [r["stored_" + key] for r in mrows]
+        b = [r["replay_" + key] for r in mrows]
+        ax.barh([y - 0.17 for y in ys], a, height=0.32, color=th["alt"], linewidth=0)
+        ax.barh([y + 0.17 for y in ys], b, height=0.32, color=th["rr"], linewidth=0)
+        for y, x1, x2 in zip(ys, a, b):
+            ax.text(1.02, y, f"{100 * (x2 - x1) / x1:+.1f} %".replace("-", "\u2212"), transform=ax.get_yaxis_transform(), ha="left",
+                    va="center", fontsize=8, color=th["text"])
+        style_axis(ax, th, n - 0.3 + 0.6)
+        ax.set_ylim(n - 0.4, -0.6)
+        top = max(a + b) * 1.08
+        step = next(st for st in (30, 60, 120, 300, 600, 1200, 3600, 7200) if top / st <= 5)
+        ax.set_xlim(0, top)
+        ax.xaxis.set_major_locator(FixedLocator([i * step for i in range(int(top // step) + 1)]))
+        ax.xaxis.set_major_formatter(FuncFormatter(secs))
+        ax.set_title(title, loc="left", fontsize=9.5, color=th["text"], fontweight="bold", pad=6)
+    for y, r in zip(ys, mrows):
+        axes[0].text(-0.02, y, f"{r['run']} ({r['project']})\n{r['kept_pairs'] / 1e6:.2f} M of {r['raw_pairs'] / 1e6:.2f} M pairs kept",
+                     transform=axes[0].get_yaxis_transform(), ha="right", va="center", fontsize=8, color=th["text2"])
+    legend(fig, th, "stored gzipped cleaned reads", "readreplay apply | metaphlan", x=0.27, y=0.995)
+    fig.savefig(out, transparent=True, metadata={"Date": None})
+    plt.close(fig)
+
+
 def main():
     rows = load()
     wall = [r["kneaddata_wall_s"] / r["readreplay_wall_s"] for r in rows]
     cpu = [r["readreplay_cpu_s"] / r["kneaddata_cpu_s"] for r in rows]
     print(f"wall-clock speed-up: median {statistics.median(wall):.2f} (range {min(wall):.2f}-{max(wall):.2f})")
     print(f"CPU ratio readreplay/KneadData: median {statistics.median(cpu):.2f} (range {min(cpu):.2f}-{max(cpu):.2f})")
+    be = sorted((break_even(r)[0], r["run"], r["project"]) for r in rows)
+    print(f"break-even analyses per month: min {be[0][0]:.0f} ({be[0][1]}, {be[0][2]}), median {statistics.median(b[0] for b in be):.0f}, max {be[-1][0]:.0f}")
+    raw = sum(r["raw_gzip_bytes"] for r in rows); cl = sum(r["cleaned_gzip_bytes"] for r in rows)
+    mk = sum(r["mask_bytes"] for r in rows)
+    print(f"gzip raw {raw / 1e9:.1f} GB, gzip cleaned {cl / 1e9:.1f} GB ({100 * cl / raw:.0f} % of raw), masks {mk / 1e6:.1f} MB")
+    mrows = load_mpa()
+    if mrows:
+        order = {r["run"]: i for i, r in enumerate(rows)}
+        mrows.sort(key=lambda r: order[r["run"]])
+        for r in mrows:
+            print(f"MetaPhlAn {r['run']}: wall {r['stored_wall']:.0f} -> {r['replay_wall']:.0f} s, "
+                  f"CPU {r['stored_cpu']:.0f} -> {r['replay_cpu']:.0f} s")
     for name, th in THEMES.items():
+        fig_break_even(rows, th, os.path.join(HERE, f"break_even_{name}.svg"))
+        if mrows:
+            fig_metaphlan(mrows, th, os.path.join(HERE, f"metaphlan_overhead_{name}.svg"))
         fig_runtime(rows, th, os.path.join(HERE, f"runtime_paired_{name}.svg"))
         fig_evaluation(rows, th, os.path.join(HERE, f"evaluation_{name}.svg"))
         fig_replay(rows, th, os.path.join(HERE, f"replay_cost_{name}.svg"))

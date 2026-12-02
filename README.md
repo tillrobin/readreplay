@@ -41,7 +41,8 @@ flowchart LR
 Why: in shotgun metagenomics the cleaned copy of every library is usually stored next to the raw
 data, which roughly doubles storage, although it can be derived again. Running the cleaning
 step again for every analysis is costly, but *replaying* a recorded result costs about 1.6 times
-the CPU time of decompressing stored cleaned reads.
+the CPU time of decompressing stored cleaned reads, and within a MetaPhlAn run the difference was
+not measurable (see [Benchmarks](#benchmarks)).
 
 - **Small.** About 0.2 to 1 byte per raw read pair (median 0.4 in 24 public runs), 100 to 660 times
   smaller than gzipped cleaned reads (see [Benchmarks](#benchmarks)).
@@ -214,6 +215,68 @@ settings against T2T-CHM13 + HLA (human) or GRCm39 (mouse), each with 16 threads
 compute node. Per-run values: [`docs/benchmarks/public_runs.tsv`](docs/benchmarks/public_runs.tsv);
 figures: [`docs/figures/make_figures.py`](docs/figures/make_figures.py).
 
+### In practice: replaying costs nothing measurable in an analysis
+
+The most unfavourable run of the evaluation is ERR2589083 (PRJEB26357, high host DNA): only 14 %
+of the raw pairs survive cleaning, so the stored cleaned reads are small, while `readreplay apply`
+still has to read all 2.0 million raw pairs. MetaPhlAn 4.2.2 (database vJan25, 16 threads, index in
+the page cache) was given the cleaned reads either from the stored gzipped files or straight from
+`readreplay apply | metaphlan`, twice each in alternating order:
+
+| Input to MetaPhlAn | Wall-clock time | CPU time | Profile |
+|---|---|---|---|
+| Stored gzipped cleaned reads | 195 s | 849 s | reference |
+| `readreplay apply` (raw reads + mask) | 189 s | 797 s | identical |
+
+Means of two runs each; repeats of the same set-up differed by 5 to 11 %, so the difference is
+within run-to-run variation. Replaying runs in parallel with the analysis and supplies reads
+faster than MetaPhlAn's bowtie2 consumes them; MetaPhlAn also spends CPU time decompressing a
+stored gzipped file.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/metaphlan_overhead_dark.svg">
+  <img alt="Wall-clock and CPU time of a MetaPhlAn run fed from stored gzipped cleaned reads or from readreplay apply, for run ERR2589083" src="docs/figures/metaphlan_overhead_light.svg">
+</picture>
+
+### Cost: when would keeping the cleaned reads pay off?
+
+Keeping cleaned reads saves the replay at each analysis but costs storage every month. With AWS
+list prices (us-east-1, on-demand, checked December 2026: [S3 Standard](https://aws.amazon.com/s3/pricing/)
+USD 0.023 per GB-month; [EC2 c7i.4xlarge](https://aws.amazon.com/ec2/pricing/on-demand/), 16 vCPU,
+USD 0.714 per hour, i.e. USD 0.045 per vCPU-hour), the break-even point per sample is
+
+```
+analyses per month = (GB of gzipped cleaned reads x 0.023) / (extra CPU seconds per replay / 3600 x 0.045)
+```
+
+where the extra CPU time is `readreplay apply` minus decompressing the stored file (figure
+"Replay cost" below; this ignores that MetaPhlAn itself got faster above, so it favours storing).
+
+- **Worst case, ERR2589083:** 71 MB of gzipped cleaned reads cost USD 0.0016 per month; a replay
+  costs 6.3 extra CPU seconds, USD 0.00008. Storing pays off only if this sample is analysed
+  **more than 21 times a month** (about 250 times a year).
+- **All 24 runs:** median 210 analyses per month, range 21 to 666.
+- **S3 Standard-Infrequent Access** is cheaper to store (USD 0.0125 per GB-month) but charges
+  USD 0.01 per GB retrieved; reading the stored file once then costs more than replaying it, so
+  storing never pays off there.
+- **Storage itself:** for the 24 runs, the gzipped cleaned reads take 41.2 GB on top of 56.0 GB of
+  raw reads (+74 %); the masks take 0.17 GB. Each TB of cleaned reads not kept saves about
+  USD 280 a year in S3 Standard.
+
+Prices differ between regions, providers and institutional storage; the formula and the per-run
+values in [`docs/benchmarks/public_runs.tsv`](docs/benchmarks/public_runs.tsv) allow the
+calculation with other prices.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/break_even_dark.svg">
+  <img alt="For each of 24 public runs, the number of analyses per month above which storing the gzipped cleaned reads is cheaper than replaying them" src="docs/figures/break_even_light.svg">
+</picture>
+
+*Number of analyses per month above which storing the gzipped cleaned reads in S3 Standard
+would be cheaper than replaying them, per run (logarithmic axis).*
+
+### Details
+
 | Data set | Runs | Pairs kept | Identical to KneadData | Mask, bytes per raw pair | gzip cleaned reads / mask |
 |---|---|---|---|---|---|
 | Human stool, NovaSeq 2x151 (PRJEB39223) | 5 | 96 % | yes | 0.27 | 453x |
@@ -237,7 +300,7 @@ output with `readreplay derive` were identical to those written by `readreplay-c
 *Per run: share of read pairs kept after trimming and host removal, mask size, and how much larger
 the gzipped cleaned reads are than the mask. Dashed lines: median of all 24 runs.*
 
-### Run time of the first run, paired by run
+#### Run time of the first run, paired by run
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/runtime_paired_dark.svg">
@@ -256,7 +319,7 @@ axes. Right of each panel: wall-clock speed-up (KneadData / readreplay) and CPU-
   kept. The ratio is highest when few pairs survive (PRJEB26357), because `apply` always reads
   all raw reads.
 
-### Replay cost, paired by run
+#### Replay cost, paired by run
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/replay_cost_dark.svg">
