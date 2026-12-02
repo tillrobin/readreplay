@@ -1,0 +1,229 @@
+#!/usr/bin/env bash
+# readreplay-bench: measure readreplay on your own server and your own samples.
+#
+# For one sample (raw R1/R2) it measures
+#   1. the first run (readreplay-clean: trimming + host removal, writes the mask),
+#   2. the cost of getting the cleaned reads back: decompressing stored gzipped cleaned reads
+#      versus readreplay apply (raw reads + mask),
+#   3. optionally your own analysis (e.g. MetaPhlAn) fed from the stored file or from apply,
+#   4. optionally KneadData on the same input, for run time and identity of the output,
+# and reports sizes and the number of analyses per month above which keeping the cleaned
+# reads would be cheaper than replaying them (with storage and CPU prices you can set).
+set -euo pipefail
+
+VERSION=0.1.3
+PROG=readreplay-bench
+
+usage() {
+    cat <<EOF
+$PROG $VERSION - benchmark readreplay on your own data
+
+usage: $PROG -1 R1 -2 R2 -x HOST_INDEX -o OUTDIR [options]
+
+required:
+  -1 FILE[;FILE...]    raw R1 (fastq or fastq.gz; several lanes joined with ';')
+  -2 FILE[;FILE...]    raw R2, same order
+  -x PREFIX            bowtie2 index of the host genome
+  -o DIR               output directory (created; must not contain an earlier benchmark)
+
+optional:
+  -t N                 threads (default 8)
+  --reps N             repeats of each read-back and analysis measurement (default 3)
+  --analysis 'CMD'     analysis that reads FASTQ from stdin, run once per mode and repeat;
+                       {out} in CMD is replaced by an output file per run, e.g.
+                       'metaphlan --input_type fastq --nproc 8 --output_file {out}'
+                       Outputs of both modes are compared after removing '#' lines and sorting.
+  --kneaddata          also run KneadData (--bypass-trf) on the same input for comparison
+  --storage-price X    storage price, currency per GB-month (default 0.023, AWS S3 Standard)
+  --cpu-price X        CPU price, currency per vCPU-hour (default 0.0446, AWS c7i.4xlarge / 16)
+  --clean-options '..' extra options passed to readreplay-clean (e.g. --sequencer-source TruSeq3)
+  --keep               keep the cleaned reads written for the comparison
+  -h, --help           this help
+  -V, --version        print the version
+
+Results: OUTDIR/results.tsv (one value per line) and a summary on stdout.
+Timings are wall-clock and CPU (user + system) seconds of the whole command, children included.
+EOF
+}
+
+die() { echo "$PROG: error: $*" >&2; exit 1; }
+log() { echo "$PROG: $*" >&2; }
+
+R1="" R2="" IDX="" OUT="" THREADS=8 REPS=3 ANALYSIS="" KNEAD=0 SPRICE=0.023 CPRICE=0.0446
+CLEAN_OPTS="" KEEP=0
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -1) R1=$2; shift 2 ;;
+        -2) R2=$2; shift 2 ;;
+        -x) IDX=$2; shift 2 ;;
+        -o) OUT=$2; shift 2 ;;
+        -t) THREADS=$2; shift 2 ;;
+        --reps) REPS=$2; shift 2 ;;
+        --analysis) ANALYSIS=$2; shift 2 ;;
+        --kneaddata) KNEAD=1; shift ;;
+        --storage-price) SPRICE=$2; shift 2 ;;
+        --cpu-price) CPRICE=$2; shift 2 ;;
+        --clean-options) CLEAN_OPTS=$2; shift 2 ;;
+        --keep) KEEP=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        -V|--version) echo "$PROG $VERSION"; exit 0 ;;
+        *) usage >&2; die "unknown argument: $1" ;;
+    esac
+done
+
+# ---------- checks ----------
+[ -n "$R1" ] && [ -n "$R2" ] && [ -n "$IDX" ] && [ -n "$OUT" ] || { usage >&2; die "-1, -2, -x and -o are required"; }
+[[ $THREADS =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive integer"
+[[ $REPS =~ ^[1-9][0-9]*$ ]] || die "--reps must be a positive integer"
+for p in "$SPRICE" "$CPRICE"; do [[ $p =~ ^[0-9]*\.?[0-9]+$ ]] || die "prices must be positive numbers: $p"; done
+for t in readreplay readreplay-clean gzip python3; do command -v "$t" >/dev/null || die "$t not found in PATH"; done
+IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
+[ "${#L1[@]}" -eq "${#L2[@]}" ] || die "R1 and R2 have different numbers of files"
+for f in "${L1[@]}" "${L2[@]}"; do [ -s "$f" ] || die "raw file missing or empty: $f"; done
+if [ "$ANALYSIS" ] && [[ $ANALYSIS != *"{out}"* ]]; then die "--analysis must contain {out}"; fi
+if [ "$KNEAD" = 1 ]; then
+    command -v kneaddata >/dev/null || die "--kneaddata given but kneaddata not found in PATH"
+    [ "${#L1[@]}" -eq 1 ] || die "--kneaddata needs one file per mate (no ';' lanes)"
+fi
+if [ -e "$OUT/results.tsv" ]; then die "$OUT already contains a benchmark"; fi
+mkdir -p "$OUT/logs" || die "cannot create $OUT"
+OUT=$(cd "$OUT" && pwd)
+command -v pigz >/dev/null && GZ=(pigz -p "$THREADS" -6) || GZ=(gzip -6)
+command -v pigz >/dev/null && GUNZ=(pigz -dc) || GUNZ=(gzip -dc)
+RES=$OUT/results.tsv
+: > "$RES.part"
+put() { printf '%s\t%s\n' "$1" "$2" >> "$RES.part"; }
+put version "$VERSION"; put host "$(hostname 2>/dev/null || echo unknown)"; put threads "$THREADS"; put reps "$REPS"
+put date "$(date -Iseconds)"; put raw_r1 "$R1"; put raw_r2 "$R2"; put host_index "$IDX"
+
+TIMEFORMAT='%R %U %S'
+# timed NAME CMD...: runs CMD (stdout as set by the caller), appends "NAME wall cpu" to $OUT/timings.tsv
+timed() {
+    local name=$1; shift
+    local tf; tf=$(mktemp "$OUT/.time.XXXXXX")
+    { time ( "$@" 2>> "$OUT/logs/$name.stderr" ) ; } 2> "$tf" || { rm -f "$tf"; die "$name failed, see $OUT/logs/$name.stderr"; }
+    awk -v n="$name" 'NF == 3 { printf "%s\t%.2f\t%.2f\n", n, $1, $2 + $3 }' "$tf" >> "$OUT/timings.tsv"
+    rm -f "$tf"
+}
+printf 'step\twall_s\tcpu_s\n' > "$OUT/timings.tsv"
+bytes() { local s=0 f; for f in "$@"; do s=$((s + $(stat -c %s -- "$f"))); done; echo "$s"; }
+
+# ---------- 1. first run ----------
+log "1/4 first run: readreplay-clean ($THREADS threads)"
+# shellcheck disable=SC2086
+timed first_run readreplay-clean -1 "$R1" -2 "$R2" -x "$IDX" -o "$OUT/sample.rrm" -t "$THREADS" \
+    --stats "$OUT/clean.json" --log-dir "$OUT/logs" $CLEAN_OPTS
+RAW=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pairs_raw"])' "$OUT/clean.json")
+KEPT=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["pairs_kept"])' "$OUT/clean.json")
+[[ $RAW =~ ^[0-9]+$ ]] && [ "$RAW" -gt 0 ] && [[ $KEPT =~ ^[0-9]+$ ]] || die "cannot read pair counts from clean.json"
+[ "$KEPT" -gt 0 ] || die "no pairs survived cleaning; nothing to compare"
+put raw_pairs "$RAW"; put kept_pairs "$KEPT"
+put raw_bytes "$(bytes "${L1[@]}" "${L2[@]}")"; put mask_bytes "$(bytes "$OUT/sample.rrm")"
+
+# ---------- 2. stored cleaned reads vs replay ----------
+log "2/4 writing gzipped cleaned reads for the comparison"
+C1=$OUT/cleaned_1.fastq.gz; C2=$OUT/cleaned_2.fastq.gz
+readreplay apply -q -1 "$OUT/cleaned_1.fastq" -2 "$OUT/cleaned_2.fastq" "$OUT/sample.rrm" "$R1" "$R2" \
+    || die "readreplay apply failed"
+"${GZ[@]}" -f "$OUT/cleaned_1.fastq" "$OUT/cleaned_2.fastq" || die "compression failed"
+put cleaned_gzip_bytes "$(bytes "$C1" "$C2")"
+log "2/4 read-back: decompress stored file vs readreplay apply, $REPS x each"
+for rep in $(seq 1 "$REPS"); do
+    timed "read_stored_$rep" "${GUNZ[@]}" "$C1" "$C2" > /dev/null
+    timed "read_replay_$rep" readreplay apply -q "$OUT/sample.rrm" "$R1" "$R2" > /dev/null
+done
+
+# ---------- 3. own analysis ----------
+if [ "$ANALYSIS" ]; then
+    log "3/4 analysis from stored file vs from replay, $REPS x each"
+    for rep in $(seq 1 "$REPS"); do
+        for mode in stored replay; do
+            o="$OUT/analysis_${mode}_$rep.out"; cmd=${ANALYSIS//\{out\}/$o}
+            if [ "$mode" = stored ]; then
+                timed "analysis_${mode}_$rep" bash -o pipefail -c "${GUNZ[*]} '$C1' '$C2' | $cmd" > "$OUT/logs/analysis_${mode}_$rep.stdout"
+            else
+                timed "analysis_${mode}_$rep" bash -o pipefail -c "readreplay apply -q '$OUT/sample.rrm' '$R1' '$R2' | $cmd" \
+                    > "$OUT/logs/analysis_${mode}_$rep.stdout"
+            fi
+            [ -e "$o" ] || die "analysis did not write {out} ($o)"
+        done
+        if diff <(grep -v '^#' "$OUT/analysis_stored_$rep.out" | sort) <(grep -v '^#' "$OUT/analysis_replay_$rep.out" | sort) > /dev/null; then
+            put "analysis_output_same_$rep" yes
+        else
+            put "analysis_output_same_$rep" no; log "WARNING: analysis outputs differ in repeat $rep"
+        fi
+    done
+else
+    log "3/4 no --analysis given, skipped"
+fi
+
+# ---------- 4. KneadData ----------
+if [ "$KNEAD" = 1 ]; then
+    log "4/4 KneadData on the same input"
+    timed kneaddata kneaddata --input1 "$R1" --input2 "$R2" --reference-db "$IDX" --output "$OUT/kneaddata" \
+        --output-prefix kd --threads "$THREADS" --bypass-trf > "$OUT/logs/kneaddata.stdout"
+    K1=$OUT/kneaddata/kd_paired_1.fastq; K2=$OUT/kneaddata/kd_paired_2.fastq
+    if [ -s "$K1" ] && [ -s "$K2" ]; then
+        sq() { "${GUNZ[@]}" -f "$1" | awk 'NR % 4 == 2 { s = $0 } NR % 4 == 0 { print s "\t" $0 }' | LC_ALL=C sort | md5sum | cut -c1-32; }
+        if [ "$(sq "$K1")" = "$(sq "$C1")" ] && [ "$(sq "$K2")" = "$(sq "$C2")" ]; then put identical_to_kneaddata yes
+        else put identical_to_kneaddata no; log "WARNING: cleaned reads differ from KneadData output"; fi
+    else
+        put identical_to_kneaddata "no paired output (see README, KneadData and Casava 1.8 headers)"
+    fi
+    [ "$KEEP" = 1 ] || rm -rf -- "$OUT/kneaddata"
+else
+    log "4/4 no --kneaddata, skipped"
+fi
+[ "$KEEP" = 1 ] || rm -f -- "$C1" "$C2"
+
+# ---------- summary ----------
+cat "$RES.part" > "$RES"; rm -f "$RES.part"
+python3 - "$OUT" "$SPRICE" "$CPRICE" <<'PY' | tee "$OUT/summary.txt"
+import csv, statistics, sys
+out, sprice, cprice = sys.argv[1], float(sys.argv[2]), float(sys.argv[3])
+res = dict(l.rstrip("\n").split("\t", 1) for l in open(out + "/results.tsv"))
+t = {}
+for r in csv.DictReader(open(out + "/timings.tsv"), delimiter="\t"):
+    t[r["step"]] = (float(r["wall_s"]), float(r["cpu_s"]))
+def mean(prefix, i):
+    v = [x[i] for k, x in t.items() if k.startswith(prefix)]
+    return statistics.mean(v) if v else None
+def size(b):
+    for u, f in (("GB", 1e9), ("MB", 1e6), ("kB", 1e3)):
+        if b >= f:
+            return f"{b / f:.2f} {u}"
+    return f"{b} bytes"
+def pct(new, old):
+    return f"{100 * (new - old) / old:+.1f} %" if old > 0 else "n/a"
+raw, kept = int(res["raw_pairs"]), int(res["kept_pairs"])
+mask, cl, rawb = int(res["mask_bytes"]), int(res["cleaned_gzip_bytes"]), int(res["raw_bytes"])
+rows = [("raw pairs", f"{raw:,}"), ("pairs kept", f"{kept:,} ({100 * kept / raw:.1f} %)"),
+        ("raw files", size(rawb)), ("gzipped cleaned reads", f"{size(cl)} ({100 * cl / rawb:.0f} % of the raw files)"),
+        ("mask", f"{size(mask)} ({mask / raw:.2f} bytes per raw pair, {cl / mask:.0f}x smaller than gzipped cleaned reads)"),
+        ("first run (readreplay-clean)", f"{t['first_run'][0]:.2f} s wall, {t['first_run'][1]:.2f} s CPU")]
+if "kneaddata" in t:
+    k = t["kneaddata"]
+    rows.append(("KneadData", f"{k[0]:.2f} s wall, {k[1]:.2f} s CPU ({k[0] / max(t['first_run'][0], 0.01):.1f}x the wall-clock time of readreplay-clean); identical: {res.get('identical_to_kneaddata')}"))
+sw, sc, aw, ac = mean("read_stored", 0), mean("read_stored", 1), mean("read_replay", 0), mean("read_replay", 1)
+rows += [("read back stored gzip", f"{sw:.2f} s wall, {sc:.2f} s CPU (mean of {res['reps']} repeats)"),
+         ("read back with apply", f"{aw:.2f} s wall, {ac:.2f} s CPU")]
+extra = ac - sc
+if "analysis_stored_1" in t:
+    a = (mean("analysis_stored", 0), mean("analysis_stored", 1), mean("analysis_replay", 0), mean("analysis_replay", 1))
+    same = all(v == "yes" for k, v in res.items() if k.startswith("analysis_output_same"))
+    rows += [("analysis from stored file", f"{a[0]:.2f} s wall, {a[1]:.2f} s CPU"),
+             ("analysis from apply", f"{a[2]:.2f} s wall ({pct(a[2], a[0])}), {a[3]:.2f} s CPU ({pct(a[3], a[1])}); same output: {'yes' if same else 'NO'}")]
+storage = cl / 1e9 * sprice
+if extra > 0:
+    be = storage / (extra / 3600 * cprice)
+    rows.append(("break-even", f"keeping the cleaned reads costs {storage:.5f} per month; one replay costs "
+                 f"{extra:.1f} extra CPU s = {extra / 3600 * cprice:.6f}; storing pays off above {be:.0f} analyses per month"))
+else:
+    rows.append(("break-even", "replay used no more CPU than decompressing the stored file; storing never pays off"))
+w = max(len(r[0]) for r in rows)
+print(f"readreplay-bench {res['version']} on {res['host']}, {res['threads']} threads")
+for k, v in rows:
+    print(f"  {k:<{w}}  {v}")
+print(f"  {'prices':<{w}}  storage {sprice}/GB-month, CPU {cprice}/vCPU-hour")
+PY
+log "done: $OUT/summary.txt, $OUT/results.tsv, $OUT/timings.tsv"

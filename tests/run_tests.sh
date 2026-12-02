@@ -160,6 +160,26 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     same "--emit - (stdout) == interleaved apply" so.fq inter.fq
     expect_fail "bowtie2 options that break the contract are refused" "must not" \
         readreplay-clean -1 "$R1" -2 "$R2" -x host -o y.rrm --bowtie2-options "--very-sensitive-local -k 5"
+    # small input (less than one pipe buffer per mate): readers that open their pipes late
+    IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
+    if timeout 120 readreplay-clean -1 "${L1[0]}" -2 "${L2[0]}" -x host -o small.rrm -t 2 2> small.err; then
+        ok "readreplay-clean on a small single-lane input finishes"
+    else bad "readreplay-clean on a small single-lane input (see $W/small.err)"; fi
+    readreplay apply -q -1 small_ref1.fq -2 small_ref2.fq small.rrm "${L1[0]}" "${L2[0]}"
+    rm -f late1 late2; mkfifo late1 late2
+    ( timeout 60 readreplay apply -q -1 late1 -2 late2 small.rrm "${L1[0]}" "${L2[0]}" ) & ap=$!
+    sleep 1; timeout 60 cat late1 > late_1.fq & c1=$!; sleep 0.5; timeout 60 cat late2 > late_2.fq; wait $c1; wait $ap; rc=$?
+    if [ "$rc" -eq 0 ] && cmp -s late_1.fq small_ref1.fq && cmp -s late_2.fq small_ref2.fq; then
+        ok "named pipes opened late by the reader lose no data"
+    else bad "named pipes opened late: data lost or apply failed (rc=$rc)"; fi
+    rm -f late1 late2
+    if command -v readreplay-bench >/dev/null; then
+        if readreplay-bench -1 "$R1" -2 "$R2" -x host -o bench -t 2 --reps 1 \
+             --analysis "awk 'NR % 4 == 2' | sort | md5sum > {out}" > bench.out 2> bench.err \
+             && grep -q "same output: yes" bench.out && [ -s bench/results.tsv ]; then
+            ok "readreplay-bench runs and the analysis output is the same for both inputs"
+        else bad "readreplay-bench (see $W/bench.err)"; fi
+    fi
 else
     skip "bowtie2/Trimmomatic not available: pipeline tests"
 fi

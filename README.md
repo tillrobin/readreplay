@@ -41,8 +41,8 @@ flowchart LR
 Why: in shotgun metagenomics the cleaned copy of every library is usually stored next to the raw
 data, which roughly doubles storage, although it can be derived again. Running the cleaning
 step again for every analysis is costly, but *replaying* a recorded result costs about 1.6 times
-the CPU time of decompressing stored cleaned reads, and within a MetaPhlAn run the difference was
-not measurable (see [Benchmarks](#benchmarks)).
+the CPU time of decompressing stored cleaned reads, and a MetaPhlAn run fed by `readreplay apply` was
+not slower than one reading the stored files (see [Benchmarks](#benchmarks)).
 
 - **Small.** About 0.2 to 1 byte per raw read pair (median 0.4 in 24 public runs), 100 to 660 times
   smaller than gzipped cleaned reads (see [Benchmarks](#benchmarks)).
@@ -136,9 +136,35 @@ readreplay info sample.rrm      # JSON: counts, sizes, raw files, provenance
 | `readreplay derive` | mask from raw reads and existing cleaned reads |
 | `readreplay from-sam` | mask from a bowtie2 SAM of trimmed reads (used by `readreplay-clean`) |
 | `readreplay info` | describe a mask |
+| `readreplay-bench` | measure readreplay on your own server and samples (see below) |
 
 Run any command with `--help` for its options. Read names of the output can be KneadData style
 (`name#0/1`, default), `plain` (`name/1`) or `core` (`name`) via `--names`.
+
+## Benchmark on your own server and samples
+
+`readreplay-bench` runs the whole comparison for one sample of yours: the first run, reading the
+cleaned reads back from a stored gzipped file versus `readreplay apply`, optionally your own
+analysis fed both ways and KneadData on the same input. It reports sizes, times and the number of
+analyses per month above which keeping the cleaned reads would be cheaper than replaying them.
+
+```bash
+readreplay-bench -1 sample_R1.fastq.gz -2 sample_R2.fastq.gz -x /db/host_index -o bench_sample -t 16 \
+    --analysis 'metaphlan --input_type fastq --nproc 16 --output_file {out}' \
+    --kneaddata --storage-price 0.023 --cpu-price 0.0446
+```
+
+- `--analysis` takes any command that reads FASTQ from standard input; `{out}` is replaced by an
+  output file per run. The outputs of both modes are compared (lines starting with `#` ignored).
+- `--reps` sets the number of repeats (default 3, alternating between the two modes).
+- Prices are per GB-month of storage and per vCPU-hour; the defaults are AWS list prices
+  (see [Benchmarks](#benchmarks)). Use your provider's or your institute's prices.
+- Results: `bench_sample/summary.txt` (readable), `results.tsv` and `timings.tsv`
+  (wall-clock and CPU seconds per step). The cleaned reads written for the comparison are
+  deleted at the end unless `--keep` is given.
+
+Run it with the threads, storage and analysis you would use in production, and on a quiet node:
+other jobs on the same machine change the timings.
 
 ## Nextflow pipeline
 
@@ -154,7 +180,7 @@ it has been written (`--verify false` to skip). With `--mode derive` and the ext
 `clean_1,clean_2`, masks are made from existing cleaned reads instead.
 
 The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic.
-To build it yourself: `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.1.2 .`
+To build it yourself: `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.1.3 .`
 With `-profile conda`, bowtie2 and Trimmomatic come from Bioconda and readreplay must be installed
 and in `PATH` (`make install`).
 
@@ -215,28 +241,36 @@ settings against T2T-CHM13 + HLA (human) or GRCm39 (mouse), each with 16 threads
 compute node. Per-run values: [`docs/benchmarks/public_runs.tsv`](docs/benchmarks/public_runs.tsv);
 figures: [`docs/figures/make_figures.py`](docs/figures/make_figures.py).
 
-### In practice: replaying costs nothing measurable in an analysis
+### In practice: replaying does not slow an analysis down
 
 The most unfavourable run of the evaluation is ERR2589083 (PRJEB26357, high host DNA): only 14 %
 of the raw pairs survive cleaning, so the stored cleaned reads are small, while `readreplay apply`
 still has to read all 2.0 million raw pairs. MetaPhlAn 4.2.2 (database vJan25, 16 threads, index in
 the page cache) was given the cleaned reads either from the stored gzipped files or straight from
-`readreplay apply | metaphlan`, twice each in alternating order:
+`readreplay apply | metaphlan`, in alternating order. The three PRJEB26357 runs and one typical
+PRJEB39223 run were measured:
 
-| Input to MetaPhlAn | Wall-clock time | CPU time | Profile |
-|---|---|---|---|
-| Stored gzipped cleaned reads | 195 s | 849 s | reference |
-| `readreplay apply` (raw reads + mask) | 189 s | 797 s | identical |
+| Run | Pairs kept | Stored gzip: wall / CPU | `apply`: wall / CPU | Change wall / CPU | Profile |
+|---|---|---|---|---|---|
+| ERR2589083 (PRJEB26357) | 0.29 of 2.03 M (14 %) | 195 s / 849 s | 189 s / 797 s | −3 % / −6 % | identical |
+| ERR2589082 (PRJEB26357) | 0.98 of 2.54 M (39 %) | 256 s / 1742 s | 239 s / 1539 s | −7 % / −12 % | identical |
+| ERR2589086 (PRJEB26357) | 2.39 of 3.11 M (77 %) | 387 s / 3879 s | 342 s / 3152 s | −12 % / −19 % | identical |
+| ERR4330026 (PRJEB39223) | 26.6 of 27.6 M (96 %) | 1831 s / 26621 s | 1545 s / 22096 s | −16 % / −17 % | identical |
 
-Means of two runs each; repeats of the same set-up differed by 5 to 11 %, so the difference is
-within run-to-run variation. Replaying runs in parallel with the analysis and supplies reads
-faster than MetaPhlAn's bowtie2 consumes them; MetaPhlAn also spends CPU time decompressing a
-stored gzipped file.
+Means of two runs each (ERR4330026: one); repeats of the same set-up differed by up to 16 %.
+Feeding MetaPhlAn from `readreplay apply` was never slower than from the stored files, in these
+runs even faster, probably because `apply` reads and decompresses the raw files in threads of its
+own, in parallel with the analysis, whereas MetaPhlAn reads a stored file itself. Per-run values:
+[`docs/benchmarks/metaphlan_overhead.tsv`](docs/benchmarks/metaphlan_overhead.tsv). To repeat
+this on your own data, see [`readreplay-bench`](#benchmark-on-your-own-server-and-samples).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/metaphlan_overhead_dark.svg">
-  <img alt="Wall-clock and CPU time of a MetaPhlAn run fed from stored gzipped cleaned reads or from readreplay apply, for run ERR2589083" src="docs/figures/metaphlan_overhead_light.svg">
+  <img alt="Wall-clock and CPU time of MetaPhlAn runs fed from stored gzipped cleaned reads or from readreplay apply, for four public runs" src="docs/figures/metaphlan_overhead_light.svg">
 </picture>
+
+*Change of the MetaPhlAn run time when the cleaned reads come from `readreplay apply` instead of
+the stored gzipped files; negative values mean faster. Runs ordered by the share of pairs kept.*
 
 ### Cost: when would keeping the cleaned reads pay off?
 

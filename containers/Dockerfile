@@ -1,5 +1,5 @@
 # readreplay with bowtie2 and Trimmomatic (KneadData-compatible cleaning)
-# Build from the repository root:  docker build -f containers/Dockerfile -t readreplay:0.1.2 .
+# Build from the repository root:  docker build -f containers/Dockerfile -t readreplay:0.1.3 .
 
 # 1. static readreplay binary (runs in any Linux container, no runtime libraries needed)
 FROM debian:bookworm-slim AS build
@@ -17,8 +17,8 @@ RUN micromamba install -y -n base -f /tmp/env.yml && micromamba clean -a -y
 USER root
 RUN apt-get update -q && apt-get install -y -q --no-install-recommends procps && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/readreplay /usr/local/bin/readreplay
-COPY scripts/readreplay-clean /usr/local/bin/readreplay-clean
-RUN chmod 755 /usr/local/bin/readreplay /usr/local/bin/readreplay-clean
+COPY scripts/readreplay-clean scripts/readreplay-bench /usr/local/bin/
+RUN chmod 755 /usr/local/bin/readreplay /usr/local/bin/readreplay-clean /usr/local/bin/readreplay-bench
 ENV PATH=/opt/conda/bin:$PATH
 USER $MAMBA_USER
 LABEL org.opencontainers.image.source="https://github.com/tillrobin/readreplay" \

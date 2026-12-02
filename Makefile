@@ -25,7 +25,7 @@ test: readreplay
 
 install: readreplay
 	install -d $(DESTDIR)$(PREFIX)/bin
-	install -m 755 readreplay scripts/readreplay-clean $(DESTDIR)$(PREFIX)/bin/
+	install -m 755 readreplay scripts/readreplay-clean scripts/readreplay-bench $(DESTDIR)$(PREFIX)/bin/
 
 check: test
 

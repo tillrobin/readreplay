@@ -40,7 +40,7 @@ jobs:
         run: |
           img=ghcr.io/${{ github.repository }}:${{ steps.v.outputs.tag }}
           docker run --rm "$img" readreplay version
-          docker run --rm "$img" bash -c 'readreplay-clean --version && bowtie2 --version | head -1 && trimmomatic -version'
+          docker run --rm "$img" bash -c 'readreplay-clean --version && readreplay-bench --version && bowtie2 --version | head -1 && trimmomatic -version'
 
   static-binary:
     runs-on: ubuntu-latest
@@ -52,7 +52,7 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -y -q zlib1g-dev
           make CFLAGS="-O2" LDFLAGS="-static"
           ./readreplay version
-          tar czf readreplay-${GITHUB_REF_NAME}-linux-x86_64.tar.gz readreplay scripts/readreplay-clean README.md LICENSE docs/format.md
+          tar czf readreplay-${GITHUB_REF_NAME}-linux-x86_64.tar.gz readreplay scripts/readreplay-clean scripts/readreplay-bench README.md LICENSE docs/format.md
       - uses: softprops/action-gh-release@v2
         with:
           files: readreplay-*-linux-x86_64.tar.gz

@@ -274,31 +274,33 @@ def load_mpa():
 
 
 def fig_metaphlan(mrows, th, out):
+    """Change of MetaPhlAn run time when fed by readreplay apply instead of stored gzip files."""
     n = len(mrows)
-    fig, axes = plt.subplots(1, 2, figsize=(9.6, 0.62 * n + 1.5), sharey=True, gridspec_kw=dict(wspace=0.3))
-    fig.subplots_adjust(left=0.27, right=0.93, top=1 - 0.75 / (0.62 * n + 1.5), bottom=0.45 / (0.62 * n + 1.5))
+    h = 0.55 * n + 1.3
+    fig, axes = plt.subplots(1, 2, figsize=(9.6, h), sharey=True, gridspec_kw=dict(wspace=0.12))
+    fig.subplots_adjust(left=0.27, right=0.97, top=1 - 0.62 / h, bottom=0.45 / h)
     fig.patch.set_alpha(0)
     ys = list(range(n))
-    for ax, key, title in ((axes[0], "wall", "MetaPhlAn run, wall-clock time"), (axes[1], "cpu", "MetaPhlAn run, CPU time")):
-        a = [r["stored_" + key] for r in mrows]
-        b = [r["replay_" + key] for r in mrows]
-        ax.barh([y - 0.17 for y in ys], a, height=0.32, color=th["alt"], linewidth=0)
-        ax.barh([y + 0.17 for y in ys], b, height=0.32, color=th["rr"], linewidth=0)
-        for y, x1, x2 in zip(ys, a, b):
-            ax.text(1.02, y, f"{100 * (x2 - x1) / x1:+.1f} %".replace("-", "\u2212"), transform=ax.get_yaxis_transform(), ha="left",
-                    va="center", fontsize=8, color=th["text"])
-        style_axis(ax, th, n - 0.3 + 0.6)
+    lo = min(min(100 * (r["replay_" + k] - r["stored_" + k]) / r["stored_" + k] for r in mrows) for k in ("wall", "cpu"))
+    hi = max(max(100 * (r["replay_" + k] - r["stored_" + k]) / r["stored_" + k] for r in mrows) for k in ("wall", "cpu"))
+    lim = (min(lo, -5) * 1.25, max(hi, 5) * 1.25)
+    for ax, key, title in ((axes[0], "wall", "Wall-clock time"), (axes[1], "cpu", "CPU time")):
+        v = [100 * (r["replay_" + key] - r["stored_" + key]) / r["stored_" + key] for r in mrows]
+        ax.barh(ys, v, height=0.55, color=th["rr"], linewidth=0)
+        ax.axvline(0, color=th["axis"], linewidth=1)
+        for y, x in zip(ys, v):
+            ax.text(x, y, f" {x:+.0f} % ".replace("-", "\u2212"), ha="right" if x < 0 else "left", va="center",
+                    fontsize=8, color=th["text"])
+        style_axis(ax, th, n)
         ax.set_ylim(n - 0.4, -0.6)
-        top = max(a + b) * 1.08
-        step = next(st for st in (30, 60, 120, 300, 600, 1200, 3600, 7200) if top / st <= 5)
-        ax.set_xlim(0, top)
-        ax.xaxis.set_major_locator(FixedLocator([i * step for i in range(int(top // step) + 1)]))
-        ax.xaxis.set_major_formatter(FuncFormatter(secs))
+        ax.set_xlim(*lim)
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:+.0f} %".replace("-", "\u2212") if x else "0"))
         ax.set_title(title, loc="left", fontsize=9.5, color=th["text"], fontweight="bold", pad=6)
     for y, r in zip(ys, mrows):
-        axes[0].text(-0.02, y, f"{r['run']} ({r['project']})\n{r['kept_pairs'] / 1e6:.2f} M of {r['raw_pairs'] / 1e6:.2f} M pairs kept",
+        axes[0].text(-0.03, y, f"{r['run']} ({r['project']})\n{r['kept_pairs'] / 1e6:.2f} M of {r['raw_pairs'] / 1e6:.2f} M pairs kept",
                      transform=axes[0].get_yaxis_transform(), ha="right", va="center", fontsize=8, color=th["text2"])
-    legend(fig, th, "stored gzipped cleaned reads", "readreplay apply | metaphlan", x=0.27, y=0.995)
+    fig.text(0.27, 1 - 0.12 / h, "MetaPhlAn fed by readreplay apply, change versus stored gzipped cleaned reads",
+             ha="left", va="top", fontsize=9.5, color=th["text"])
     fig.savefig(out, transparent=True, metadata={"Date": None})
     plt.close(fig)
 
@@ -316,8 +318,7 @@ def main():
     print(f"gzip raw {raw / 1e9:.1f} GB, gzip cleaned {cl / 1e9:.1f} GB ({100 * cl / raw:.0f} % of raw), masks {mk / 1e6:.1f} MB")
     mrows = load_mpa()
     if mrows:
-        order = {r["run"]: i for i, r in enumerate(rows)}
-        mrows.sort(key=lambda r: order[r["run"]])
+        mrows.sort(key=lambda r: r["kept_pairs"] / r["raw_pairs"])   # least favourable first
         for r in mrows:
             print(f"MetaPhlAn {r['run']}: wall {r['stored_wall']:.0f} -> {r['replay_wall']:.0f} s, "
                   f"CPU {r['stored_cpu']:.0f} -> {r['replay_cpu']:.0f} s")
