@@ -245,32 +245,45 @@ figures: [`docs/figures/make_figures.py`](docs/figures/make_figures.py).
 
 The most unfavourable run of the evaluation is ERR2589083 (PRJEB26357, high host DNA): only 14 %
 of the raw pairs survive cleaning, so the stored cleaned reads are small, while `readreplay apply`
-still has to read all 2.0 million raw pairs. MetaPhlAn 4.2.2 (database vJan25, 16 threads, index in
-the page cache) was given the cleaned reads either from the stored gzipped files or straight from
-`readreplay apply | metaphlan`, in alternating order. The three PRJEB26357 runs and one typical
-PRJEB39223 run were measured:
+still has to read all 2.0 million raw pairs. MetaPhlAn 4.2.2 (database vJan25, 16 threads) was
+given the same cleaned reads in three ways:
 
-| Run | Pairs kept | Stored gzip: wall / CPU | `apply`: wall / CPU | Change wall / CPU | Profile |
+- **stored:** MetaPhlAn opens the stored gzipped files itself (`metaphlan c1.fq.gz,c2.fq.gz`);
+- **pipe:** the stored files are decompressed by a separate process (`pigz -dc … | metaphlan`);
+- **replay:** `readreplay apply mask raw_R1 raw_R2 | metaphlan`.
+
+The three PRJEB26357 runs and one typical PRJEB39223 run were measured on an otherwise idle node
+(exclusive allocation), with the database, raw reads, masks and stored files on the node's local
+SSD and read into the page cache before every run; three repeats per input, in rotating order.
+Wall-clock / CPU time, means of three runs:
+
+| Run | Pairs kept | stored | pipe | replay | Profiles |
 |---|---|---|---|---|---|
-| ERR2589083 (PRJEB26357) | 0.29 of 2.03 M (14 %) | 195 s / 849 s | 189 s / 797 s | −3 % / −6 % | identical |
-| ERR2589082 (PRJEB26357) | 0.98 of 2.54 M (39 %) | 256 s / 1742 s | 239 s / 1539 s | −7 % / −12 % | identical |
-| ERR2589086 (PRJEB26357) | 2.39 of 3.11 M (77 %) | 387 s / 3879 s | 342 s / 3152 s | −12 % / −19 % | identical |
-| ERR4330026 (PRJEB39223) | 26.6 of 27.6 M (96 %) | 1831 s / 26621 s | 1545 s / 22096 s | −16 % / −17 % | identical |
+| ERR2589083 (PRJEB26357) | 0.29 of 2.03 M (14 %) | 160 s / 521 s | 160 s / 520 s | 161 s / 518 s | identical |
+| ERR2589082 (PRJEB26357) | 0.98 of 2.54 M (39 %) | 190 s / 1042 s | 192 s / 1053 s | 187 s / 1033 s | identical |
+| ERR2589086 (PRJEB26357) | 2.39 of 3.11 M (77 %) | 257 s / 2150 s | 258 s / 2160 s | 253 s / 2103 s | identical |
+| ERR4330026 (PRJEB39223) | 26.6 of 27.6 M (96 %) | 1030 s / 15226 s | 1035 s / 15347 s | 987 s / 14549 s | identical |
 
-Means of two runs each (ERR4330026: one); repeats of the same set-up differed by up to 16 %.
-Feeding MetaPhlAn from `readreplay apply` was never slower than from the stored files, in these
-runs even faster, probably because `apply` reads and decompresses the raw files in threads of its
-own, in parallel with the analysis, whereas MetaPhlAn reads a stored file itself. Per-run values:
-[`docs/benchmarks/metaphlan_overhead.tsv`](docs/benchmarks/metaphlan_overhead.tsv). To repeat
-this on your own data, see [`readreplay-bench`](#benchmark-on-your-own-server-and-samples).
+Repeats of the same input differed by 1.5 to 6 %, and the three ways differ by no more than that
+(at most 4 %). Replaying the reads costs nothing measurable even in the least favourable run:
+`apply` streams in parallel with the analysis and supplies reads faster than MetaPhlAn consumes
+them. MetaPhlAn passes every read through one Python process (`read_fastx.py`), which also
+decompresses a stored gzipped file itself; on an idle node this made no measurable difference
+either. Per-run values: [`docs/benchmarks/metaphlan_overhead.tsv`](docs/benchmarks/metaphlan_overhead.tsv).
+
+Measure on an otherwise idle machine: two earlier series of the same comparison on shared cluster
+nodes gave differences of up to 20 % in either direction, and repeats that differed by up to
+70 %. [`readreplay-bench`](#benchmark-on-your-own-server-and-samples) repeats each measurement
+(`--reps`) so that such noise becomes visible.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/metaphlan_overhead_dark.svg">
-  <img alt="Wall-clock and CPU time of MetaPhlAn runs fed from stored gzipped cleaned reads or from readreplay apply, for four public runs" src="docs/figures/metaphlan_overhead_light.svg">
+  <img alt="Change of MetaPhlAn run time when the cleaned reads are decompressed by a separate process or replayed by readreplay apply, relative to MetaPhlAn reading the stored gzipped files itself, for four public runs" src="docs/figures/metaphlan_overhead_light.svg">
 </picture>
 
-*Change of the MetaPhlAn run time when the cleaned reads come from `readreplay apply` instead of
-the stored gzipped files; negative values mean faster. Runs ordered by the share of pairs kept.*
+*Change of the MetaPhlAn run time relative to MetaPhlAn reading the stored gzipped files itself;
+negative values mean faster. Means of three runs on an idle node; runs ordered by the share of
+pairs kept.*
 
 ### Cost: when would keeping the cleaned reads pay off?
 
@@ -284,7 +297,8 @@ analyses per month = (GB of gzipped cleaned reads x 0.023) / (extra CPU seconds 
 ```
 
 where the extra CPU time is `readreplay apply` minus decompressing the stored file (figure
-"Replay cost" below; this ignores that MetaPhlAn itself got faster above, so it favours storing).
+"Replay cost" below; this ignores that the difference disappeared within the MetaPhlAn run above, so
+it favours storing).
 
 - **Worst case, ERR2589083:** 71 MB of gzipped cleaned reads cost USD 0.0016 per month; a replay
   costs 6.3 extra CPU seconds, USD 0.00008. Storing pays off only if this sample is analysed

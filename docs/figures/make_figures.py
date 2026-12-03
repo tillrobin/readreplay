@@ -16,6 +16,7 @@ import sys
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.patches  # noqa: E402
 import matplotlib.pyplot as plt  # noqa: E402
 from matplotlib.lines import Line2D  # noqa: E402
 from matplotlib.ticker import FixedLocator, FuncFormatter, NullLocator  # noqa: E402
@@ -251,56 +252,80 @@ def fig_break_even(rows, th, out):
     plt.close(fig)
 
 
+MPA_MODES = ("stored", "pipe", "replay")
+
+
 def load_mpa():
+    """MetaPhlAn timings per run and mode: stored = MetaPhlAn opens the gzipped files itself,
+    pipe = the gzipped files decompressed by a separate process into MetaPhlAn's stdin,
+    replay = readreplay apply into MetaPhlAn's stdin. Means over repeats."""
     if not os.path.exists(MPA_TSV):
         return None
     with open(MPA_TSV, newline="") as f:
         m = list(csv.DictReader(f, delimiter="\t"))
     agg = {}
     for r in m:
-        k = (r["project"], r["run"])
-        a = agg.setdefault(k, {"project": r["project"], "run": r["run"], "kept_pairs": int(r["kept_pairs"]),
-                               "raw_pairs": int(r["raw_pairs"]), "stored": [], "replay": []})
-        a[r["mode"]].append((float(r["wall_s"]), float(r["cpu_s"])))
+        if r["mode"] not in MPA_MODES:
+            sys.exit(f"unknown MetaPhlAn mode {r['mode']}")
+        a = agg.setdefault(r["run"], {"project": r["project"], "run": r["run"], "kept_pairs": int(r["kept_pairs"]),
+                                      "raw_pairs": int(r["raw_pairs"]), "times": {}})
+        a["times"].setdefault(r["mode"], []).append((float(r["wall_s"]), float(r["cpu_s"])))
     res = []
     for a in agg.values():
-        if not a["stored"] or len(a["stored"]) != len(a["replay"]):
-            sys.exit(f"{a['run']}: unpaired MetaPhlAn measurements")
-        for mode in ("stored", "replay"):
-            a[mode + "_wall"] = statistics.mean(x[0] for x in a[mode])
-            a[mode + "_cpu"] = statistics.mean(x[1] for x in a[mode])
+        n = {k: len(v) for k, v in a["times"].items()}
+        if "stored" not in n or "replay" not in n or len(set(n.values())) != 1:
+            sys.exit(f"{a['run']}: unpaired MetaPhlAn measurements {n}")
+        for mode, v in a["times"].items():
+            a[mode + "_wall"] = statistics.mean(x[0] for x in v)
+            a[mode + "_cpu"] = statistics.mean(x[1] for x in v)
+        a["modes"] = [k for k in MPA_MODES if k in a["times"]]
+        a["reps"] = n["stored"]
         res.append(a)
     return res
 
 
 def fig_metaphlan(mrows, th, out):
-    """Change of MetaPhlAn run time when fed by readreplay apply instead of stored gzip files."""
+    """Change of MetaPhlAn run time versus MetaPhlAn opening the stored gzipped files itself."""
     n = len(mrows)
-    h = 0.55 * n + 1.3
+    modes = [k for k in ("pipe", "replay") if all(k in r["modes"] for r in mrows)]
+    colour = {"pipe": th["alt"], "replay": th["rr"]}
+    label = {"pipe": "stored gzip, decompressed separately | metaphlan", "replay": "readreplay apply | metaphlan"}
+    h = 0.62 * n + 1.5
     fig, axes = plt.subplots(1, 2, figsize=(9.6, h), sharey=True, gridspec_kw=dict(wspace=0.12))
-    fig.subplots_adjust(left=0.27, right=0.97, top=1 - 0.62 / h, bottom=0.45 / h)
+    fig.subplots_adjust(left=0.27, right=0.97, top=1 - 0.85 / h, bottom=0.45 / h)
     fig.patch.set_alpha(0)
     ys = list(range(n))
-    lo = min(min(100 * (r["replay_" + k] - r["stored_" + k]) / r["stored_" + k] for r in mrows) for k in ("wall", "cpu"))
-    hi = max(max(100 * (r["replay_" + k] - r["stored_" + k]) / r["stored_" + k] for r in mrows) for k in ("wall", "cpu"))
-    lim = (min(lo, -5) * 1.25, max(hi, 5) * 1.25)
+
+    def ch(r, mode, k):
+        return 100 * (r[f"{mode}_{k}"] - r[f"stored_{k}"]) / r[f"stored_{k}"]
+
+    allv = [ch(r, md, k) for r in mrows for md in modes for k in ("wall", "cpu")]
+    lim = (min(min(allv), -5) * 1.3, max(max(allv), 5) * 1.3)
+    bh = 0.7 / len(modes)
     for ax, key, title in ((axes[0], "wall", "Wall-clock time"), (axes[1], "cpu", "CPU time")):
-        v = [100 * (r["replay_" + key] - r["stored_" + key]) / r["stored_" + key] for r in mrows]
-        ax.barh(ys, v, height=0.55, color=th["rr"], linewidth=0)
+        for mi, mode in enumerate(modes):
+            off = (mi - (len(modes) - 1) / 2) * bh
+            v = [ch(r, mode, key) for r in mrows]
+            ax.barh([y + off for y in ys], v, height=bh * 0.9, color=colour[mode], linewidth=0)
+            for y, x in zip(ys, v):
+                ax.text(x, y + off, (" 0.0 % " if abs(x) < 0.05 else f" {x:+.1f} % ".replace("-", "−")), ha="right" if x < 0 else "left",
+                        va="center", fontsize=7.5, color=th["text"])
         ax.axvline(0, color=th["axis"], linewidth=1)
-        for y, x in zip(ys, v):
-            ax.text(x, y, f" {x:+.0f} % ".replace("-", "\u2212"), ha="right" if x < 0 else "left", va="center",
-                    fontsize=8, color=th["text"])
         style_axis(ax, th, n)
         ax.set_ylim(n - 0.4, -0.6)
         ax.set_xlim(*lim)
-        ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:+.0f} %".replace("-", "\u2212") if x else "0"))
+        ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:+.0f} %".replace("-", "−") if x else "0"))
         ax.set_title(title, loc="left", fontsize=9.5, color=th["text"], fontweight="bold", pad=6)
     for y, r in zip(ys, mrows):
         axes[0].text(-0.03, y, f"{r['run']} ({r['project']})\n{r['kept_pairs'] / 1e6:.2f} M of {r['raw_pairs'] / 1e6:.2f} M pairs kept",
                      transform=axes[0].get_yaxis_transform(), ha="right", va="center", fontsize=8, color=th["text2"])
-    fig.text(0.27, 1 - 0.12 / h, "MetaPhlAn fed by readreplay apply, change versus stored gzipped cleaned reads",
+    fig.text(0.27, 1 - 0.08 / h, "MetaPhlAn run time, change versus MetaPhlAn reading the stored gzipped files itself",
              ha="left", va="top", fontsize=9.5, color=th["text"])
+    hd = [matplotlib.patches.Patch(color=colour[k], label=label[k]) for k in modes]
+    leg = fig.legend(handles=hd, loc="upper left", bbox_to_anchor=(0.265, 1 - 0.3 / h), ncol=len(modes), frameon=False,
+                     fontsize=8.5, handlelength=1.2, columnspacing=1.6)
+    for t in leg.get_texts():
+        t.set_color(th["text"])
     fig.savefig(out, transparent=True, metadata={"Date": None})
     plt.close(fig)
 
@@ -320,8 +345,8 @@ def main():
     if mrows:
         mrows.sort(key=lambda r: r["kept_pairs"] / r["raw_pairs"])   # least favourable first
         for r in mrows:
-            print(f"MetaPhlAn {r['run']}: wall {r['stored_wall']:.0f} -> {r['replay_wall']:.0f} s, "
-                  f"CPU {r['stored_cpu']:.0f} -> {r['replay_cpu']:.0f} s")
+            print(f"MetaPhlAn {r['run']} ({r['reps']} reps): " + "; ".join(
+                f"{m} {r[m + '_wall']:.0f} s wall, {r[m + '_cpu']:.0f} s CPU" for m in r["modes"]))
     for name, th in THEMES.items():
         fig_break_even(rows, th, os.path.join(HERE, f"break_even_{name}.svg"))
         if mrows:
