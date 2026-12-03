@@ -6,17 +6,46 @@ small mask file. Whenever a tool needs the cleaned reads, readreplay rebuilds th
 reads and the mask and streams them straight into the tool, checking the result against a
 checksum.
 
-```
-raw R1/R2 (archived)  +  sample.rrm (KB to MB)  ──readreplay apply──▶  cleaned pairs ──▶ MetaPhlAn, HUMAnN, mOTUs, assemblers …
+```mermaid
+flowchart LR
+    raw[("Raw reads<br/>R1 + R2 .fastq.gz<br/>kept anyway")]
+
+    subgraph FIRST["1 · First run, once per sample: readreplay-clean"]
+        direction LR
+        trim["Trimmomatic<br/>KneadData defaults"] --> bt["bowtie2<br/>against the host"]
+        bt --> fs["readreplay from-sam<br/>checks each kept read<br/>against its raw read"]
+        fs -. "optional --emit" .-> emit["cleaned reads for<br/>the first analysis"]
+    end
+
+    subgraph OLD["Cleaned reads from other tools"]
+        direction LR
+        kd[("KneadData, Hostile<br/>or Deacon output")] --> der["readreplay derive"]
+    end
+
+    mask[["Mask .rrm<br/>keep bit + 5'/3' trims<br/>+ checksums<br/>0.2-1.2 bytes per raw pair"]]
+
+    subgraph LATER["2 · Every later analysis"]
+        direction LR
+        app["readreplay apply<br/>raw reads + mask<br/>stops if a checksum<br/>does not match"] --> tools["MetaPhlAn, HUMAnN,<br/>assembly, ...<br/>via pipe or named pipe"]
+        ver["readreplay verify<br/>raw files and mask<br/>still match"]
+    end
+
+    raw --> trim
+    raw --> der
+    fs --> mask
+    der --> mask
+    mask --> app
+    mask --> ver
 ```
 
 Why: in shotgun metagenomics the cleaned copy of every library is usually stored next to the raw
 data, which roughly doubles storage, although it can be derived again. Running the cleaning
-step again for every analysis is costly, but *replaying* a recorded result is about as fast as
-decompressing a FASTQ file.
+step again for every analysis is costly, but *replaying* a recorded result costs about 1.6 times
+the CPU time of decompressing stored cleaned reads, and a MetaPhlAn run fed by `readreplay apply` was
+not slower than one reading the stored files (see [Benchmarks](#benchmarks)).
 
-- **Small.** About 0.1 to 1 byte per raw read pair, a few hundred times smaller than gzipped cleaned
-  reads (see [Benchmarks](#benchmarks)).
+- **Small.** About 0.2 to 1 byte per raw read pair (median 0.4 in 24 public runs), 100 to 660 times
+  smaller than gzipped cleaned reads (see [Benchmarks](#benchmarks)).
 - **Exact.** The replayed reads are byte-identical to the original cleaning output. Every replay
   is checked against checksums stored in the mask; wrong, swapped or altered raw files are
   rejected.
@@ -107,9 +136,35 @@ readreplay info sample.rrm      # JSON: counts, sizes, raw files, provenance
 | `readreplay derive` | mask from raw reads and existing cleaned reads |
 | `readreplay from-sam` | mask from a bowtie2 SAM of trimmed reads (used by `readreplay-clean`) |
 | `readreplay info` | describe a mask |
+| `readreplay-bench` | measure readreplay on your own server and samples (see below) |
 
 Run any command with `--help` for its options. Read names of the output can be KneadData style
 (`name#0/1`, default), `plain` (`name/1`) or `core` (`name`) via `--names`.
+
+## Benchmark on your own server and samples
+
+`readreplay-bench` runs the whole comparison for one sample of yours: the first run, reading the
+cleaned reads back from a stored gzipped file versus `readreplay apply`, optionally your own
+analysis fed both ways and KneadData on the same input. It reports sizes, times and the number of
+analyses per month above which keeping the cleaned reads would be cheaper than replaying them.
+
+```bash
+readreplay-bench -1 sample_R1.fastq.gz -2 sample_R2.fastq.gz -x /db/host_index -o bench_sample -t 16 \
+    --analysis 'metaphlan --input_type fastq --nproc 16 --output_file {out}' \
+    --kneaddata --storage-price 0.023 --cpu-price 0.0446
+```
+
+- `--analysis` takes any command that reads FASTQ from standard input; `{out}` is replaced by an
+  output file per run. The outputs of both modes are compared (lines starting with `#` ignored).
+- `--reps` sets the number of repeats (default 3, alternating between the two modes).
+- Prices are per GB-month of storage and per vCPU-hour; the defaults are AWS list prices
+  (see [Benchmarks](#benchmarks)). Use your provider's or your institute's prices.
+- Results: `bench_sample/summary.txt` (readable), `results.tsv` and `timings.tsv`
+  (wall-clock and CPU seconds per step). The cleaned reads written for the comparison are
+  deleted at the end unless `--keep` is given.
+
+Run it with the threads, storage and analysis you would use in production, and on a quiet node:
+other jobs on the same machine change the timings.
 
 ## Nextflow pipeline
 
@@ -125,7 +180,7 @@ it has been written (`--verify false` to skip). With `--mode derive` and the ext
 `clean_1,clean_2`, masks are made from existing cleaned reads instead.
 
 The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic.
-To build it yourself: `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.1.2 .`
+To build it yourself: `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.1.3 .`
 With `-profile conda`, bowtie2 and Trimmomatic come from Bioconda and readreplay must be installed
 and in `PATH` (`make install`).
 
@@ -182,7 +237,93 @@ cannot be represented by a mask either.
 Public paired-end runs as served by ENA (MD5-checked), human stool and mouse gut, none of them
 host-filtered before upload except where noted. For every run, KneadData 0.12.0
 (`--bypass-trf`) and `readreplay-clean` were run with the same Trimmomatic 0.39 and bowtie2 2.5.1
-settings against T2T-CHM13 + HLA (human) or GRCm39 (mouse).
+settings against T2T-CHM13 + HLA (human) or GRCm39 (mouse), each with 16 threads on the same
+compute node. Per-run values: [`docs/benchmarks/public_runs.tsv`](docs/benchmarks/public_runs.tsv);
+figures: [`docs/figures/make_figures.py`](docs/figures/make_figures.py).
+
+### In practice: replaying does not slow an analysis down
+
+The most unfavourable run of the evaluation is ERR2589083 (PRJEB26357, high host DNA): only 14 %
+of the raw pairs survive cleaning, so the stored cleaned reads are small, while `readreplay apply`
+still has to read all 2.0 million raw pairs. MetaPhlAn 4.2.2 (database vJan25, 16 threads) was
+given the same cleaned reads in three ways:
+
+- **stored:** MetaPhlAn opens the stored gzipped files itself (`metaphlan c1.fq.gz,c2.fq.gz`);
+- **pipe:** the stored files are decompressed by a separate process (`pigz -dc … | metaphlan`);
+- **replay:** `readreplay apply mask raw_R1 raw_R2 | metaphlan`.
+
+The three PRJEB26357 runs and one typical PRJEB39223 run were measured on an otherwise idle node
+(exclusive allocation), with the database, raw reads, masks and stored files on the node's local
+SSD and read into the page cache before every run; three repeats per input, in rotating order.
+Wall-clock / CPU time, means of three runs:
+
+| Run | Pairs kept | stored | pipe | replay | Profiles |
+|---|---|---|---|---|---|
+| ERR2589083 (PRJEB26357) | 0.29 of 2.03 M (14 %) | 160 s / 521 s | 160 s / 520 s | 161 s / 518 s | identical |
+| ERR2589082 (PRJEB26357) | 0.98 of 2.54 M (39 %) | 190 s / 1042 s | 192 s / 1053 s | 187 s / 1033 s | identical |
+| ERR2589086 (PRJEB26357) | 2.39 of 3.11 M (77 %) | 257 s / 2150 s | 258 s / 2160 s | 253 s / 2103 s | identical |
+| ERR4330026 (PRJEB39223) | 26.6 of 27.6 M (96 %) | 1030 s / 15226 s | 1035 s / 15347 s | 987 s / 14549 s | identical |
+
+Repeats of the same input differed by 1.5 to 6 %, and the three ways differ by no more than that
+(at most 4 %). Replaying the reads costs nothing measurable even in the least favourable run:
+`apply` streams in parallel with the analysis and supplies reads faster than MetaPhlAn consumes
+them. MetaPhlAn passes every read through one Python process (`read_fastx.py`), which also
+decompresses a stored gzipped file itself; on an idle node this made no measurable difference
+either. Per-run values: [`docs/benchmarks/metaphlan_overhead.tsv`](docs/benchmarks/metaphlan_overhead.tsv).
+
+Measure on an otherwise idle machine: two earlier series of the same comparison on shared cluster
+nodes gave differences of up to 20 % in either direction, and repeats that differed by up to
+70 %. [`readreplay-bench`](#benchmark-on-your-own-server-and-samples) repeats each measurement
+(`--reps`) so that such noise becomes visible.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/metaphlan_overhead_dark.svg">
+  <img alt="Change of MetaPhlAn run time when the cleaned reads are decompressed by a separate process or replayed by readreplay apply, relative to MetaPhlAn reading the stored gzipped files itself, for four public runs" src="docs/figures/metaphlan_overhead_light.svg">
+</picture>
+
+*Change of the MetaPhlAn run time relative to MetaPhlAn reading the stored gzipped files itself;
+negative values mean faster. Means of three runs on an idle node; runs ordered by the share of
+pairs kept.*
+
+### Cost: when would keeping the cleaned reads pay off?
+
+Keeping cleaned reads saves the replay at each analysis but costs storage every month. With AWS
+list prices (us-east-1, on-demand, checked December 2026: [S3 Standard](https://aws.amazon.com/s3/pricing/)
+USD 0.023 per GB-month; [EC2 c7i.4xlarge](https://aws.amazon.com/ec2/pricing/on-demand/), 16 vCPU,
+USD 0.714 per hour, i.e. USD 0.045 per vCPU-hour), the break-even point per sample is
+
+```
+analyses per month = (GB of gzipped cleaned reads x 0.023) / (extra CPU seconds per replay / 3600 x 0.045)
+```
+
+where the extra CPU time is `readreplay apply` minus decompressing the stored file (figure
+"Replay cost" below; this ignores that the difference disappeared within the MetaPhlAn run above, so
+it favours storing).
+
+- **Worst case, ERR2589083:** 71 MB of gzipped cleaned reads cost USD 0.0016 per month; a replay
+  costs 6.3 extra CPU seconds, USD 0.00008. Storing pays off only if this sample is analysed
+  **more than 21 times a month** (about 250 times a year).
+- **All 24 runs:** median 210 analyses per month, range 21 to 666.
+- **S3 Standard-Infrequent Access** is cheaper to store (USD 0.0125 per GB-month) but charges
+  USD 0.01 per GB retrieved; reading the stored file once then costs more than replaying it, so
+  storing never pays off there.
+- **Storage itself:** for the 24 runs, the gzipped cleaned reads take 41.2 GB on top of 56.0 GB of
+  raw reads (+74 %); the masks take 0.17 GB. Each TB of cleaned reads not kept saves about
+  USD 280 a year in S3 Standard.
+
+Prices differ between regions, providers and institutional storage; the formula and the per-run
+values in [`docs/benchmarks/public_runs.tsv`](docs/benchmarks/public_runs.tsv) allow the
+calculation with other prices.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/break_even_dark.svg">
+  <img alt="For each of 24 public runs, the number of analyses per month above which storing the gzipped cleaned reads is cheaper than replaying them" src="docs/figures/break_even_light.svg">
+</picture>
+
+*Number of analyses per month above which storing the gzipped cleaned reads in S3 Standard
+would be cheaper than replaying them, per run (logarithmic axis).*
+
+### Details
 
 | Data set | Runs | Pairs kept | Identical to KneadData | Mask, bytes per raw pair | gzip cleaned reads / mask |
 |---|---|---|---|---|---|
@@ -199,11 +340,43 @@ Medians per data set. "Identical" means the same reads, sequences and qualities 
 (compared after sorting, because KneadData changes the order). Masks derived from the KneadData
 output with `readreplay derive` were identical to those written by `readreplay-clean`.
 
-- **First run:** `readreplay-clean` was 3.0 times faster than KneadData in wall-clock time
-  (median of 24 runs, range 1.1 to 5.0; KneadData's input preparation not included) at similar CPU
-  time (median ratio 1.04, range 0.66 to 1.66), and wrote no intermediate files.
-- **Replay:** `readreplay apply` needed 19–47 CPU seconds per 10 million raw pairs, about 1.6 times
-  as long as decompressing stored gzipped cleaned reads, which then no longer need to be kept.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/evaluation_dark.svg">
+  <img alt="Bar charts for 24 public runs: share of read pairs kept, mask size in bytes per raw pair, and size of the gzipped cleaned reads relative to the mask" src="docs/figures/evaluation_light.svg">
+</picture>
+
+*Per run: share of read pairs kept after trimming and host removal, mask size, and how much larger
+the gzipped cleaned reads are than the mask. Dashed lines: median of all 24 runs.*
+
+#### Run time of the first run, paired by run
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/runtime_paired_dark.svg">
+  <img alt="Paired comparison of wall-clock and CPU time of KneadData and readreplay-clean for each of 24 public runs" src="docs/figures/runtime_paired_light.svg">
+</picture>
+
+*Each line joins KneadData (square) and `readreplay-clean` (circle) for the same run; logarithmic
+axes. Right of each panel: wall-clock speed-up (KneadData / readreplay) and CPU-time ratio
+(readreplay / KneadData). The time KneadData needs to prepare its input is not included.*
+
+- **First run:** `readreplay-clean` was 3.1 times faster than KneadData in wall-clock time
+  (median of 24 runs, range 1.1 to 5.0) at similar CPU time (median ratio 1.04, range 0.66 to
+  1.67), and wrote no intermediate files.
+- **Replay:** `readreplay apply` needed 19–46 CPU seconds per 10 million raw pairs, a median of
+  1.6 times as long as decompressing stored gzipped cleaned reads, which then no longer need to be
+  kept. The ratio is highest when few pairs survive (PRJEB26357), because `apply` always reads
+  all raw reads.
+
+#### Replay cost, paired by run
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/replay_cost_dark.svg">
+  <img alt="Paired comparison of CPU time per 10 million raw pairs: reading stored gzipped cleaned reads versus readreplay apply, for 24 public runs" src="docs/figures/replay_cost_light.svg">
+</picture>
+
+*CPU time per 10 million raw read pairs to obtain the cleaned reads: reading stored gzipped cleaned
+reads (square) or rebuilding them with `readreplay apply` from the raw reads and the mask
+(circle).*
 
 ## Related work
 

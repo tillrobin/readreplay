@@ -6,6 +6,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -32,6 +33,7 @@ static void o_init(out_t *o, FILE *f) {
 
 static void o_flush(out_t *o) {
     if (o->n && fwrite(o->b, 1, o->n, o->f) != o->n) die("write error: %s", strerror(errno));
+    o->written += o->n;
     o->n = 0;
 }
 
@@ -40,6 +42,7 @@ static inline void o_put(out_t *o, const char *s, size_t l) {
         o_flush(o);
         if (l > o->cap) {
             if (fwrite(s, 1, l, o->f) != l) die("write error: %s", strerror(errno));
+            o->written += l;
             return;
         }
     }
@@ -48,14 +51,17 @@ static inline void o_put(out_t *o, const char *s, size_t l) {
 }
 
 /* Named pipes are opened O_RDWR (Linux): open() does not block, so the order in which the
- * consumer opens its ends does not matter. */
-static FILE *wopen(const char *p) {
+ * consumer opens its ends does not matter. Because we then also hold a read end, closing must
+ * wait for the consumer (see fifo_close), or data still in the pipe would be discarded. */
+static FILE *wopen(const char *p, int *named_fifo) {
+    *named_fifo = 0;
     if (!strcmp(p, "-")) return stdout;
     struct stat st;
     FILE *f;
     if (!stat(p, &st) && S_ISFIFO(st.st_mode)) {
         int fd = open(p, O_RDWR);
         f = fd < 0 ? NULL : fdopen(fd, "wb");
+        *named_fifo = 1;
     } else {
         f = fopen(p, "wb");
         if (f && !fstat(fileno(f), &st) && S_ISREG(st.st_mode)) rr_remove_on_error(p);
@@ -78,14 +84,19 @@ void writer_open(writer_t *W, const char *path0, const char *path1, const char *
     if (!active) return;
     if (path1) {
         if (!path2) die("-1 and -2 must be given together");
+        int n1, n2;
         W->split = 1;
-        W->f1 = wopen(path1);
-        W->f2 = wopen(path2);
+        W->f1 = wopen(path1, &n1);
+        W->f2 = wopen(path2, &n2);
         o_init(&W->o1, W->f1);
         o_init(&W->o2, W->f2);
+        W->o1.named_fifo = n1; W->o1.path = path1;
+        W->o2.named_fifo = n2; W->o2.path = path2;
     } else {
-        W->f1 = wopen(path0 ? path0 : "-");
+        int n0;
+        W->f1 = wopen(path0 ? path0 : "-", &n0);
         o_init(&W->o1, W->f1);
+        W->o1.named_fifo = n0; W->o1.path = path0;
     }
 }
 
@@ -118,16 +129,44 @@ void writer_pair(writer_t *W, const block_t *b1, const rec_t *r1, uint32_t o1, u
     }
 }
 
+/* A named pipe we opened O_RDWR: wait until the consumer has read everything we wrote (data
+ * left in the pipe would be lost when our descriptor, also a read end, is closed), close, and
+ * if nothing was written make sure a consumer that has not opened its end yet still sees EOF. */
+static void fifo_drain(out_t *o) {
+    int left;
+    while (ioctl(fileno(o->f), FIONREAD, &left) == 0 && left > 0) usleep(10000);
+}
+
+static void fifo_close(out_t *o) {
+    if (fclose(o->f)) die("write error on close: %s", strerror(errno));
+    if (o->written == 0 && o->path) {
+        int fd = open(o->path, O_WRONLY);   /* blocks until a reader has opened the pipe */
+        if (fd >= 0) close(fd);
+    }
+}
+
 void writer_close(writer_t *W) {
     if (!W->active) return;
     o_flush(&W->o1);
     if (W->split) o_flush(&W->o2);
-    if (W->f1 == stdout) {
+    if (W->o1.named_fifo) fifo_drain(&W->o1);
+    if (W->split && W->o2.named_fifo) fifo_drain(&W->o2);
+    if (W->o1.named_fifo) {
+        fifo_close(&W->o1);
+        W->f1 = NULL;
+    }
+    if (W->split && W->o2.named_fifo) {
+        fifo_close(&W->o2);
+        W->f2 = NULL;
+    }
+    if (!W->f1) {
+        /* closed above */
+    } else if (W->f1 == stdout) {
         if (fflush(stdout)) die("write error on stdout: %s", strerror(errno));
     } else if (fclose(W->f1)) {
         die("write error on close: %s", strerror(errno));
     }
-    if (W->split) {
+    if (W->split && W->f2) {
         if (W->f2 == stdout) {
             if (fflush(stdout)) die("write error on stdout");
         } else if (fclose(W->f2)) {

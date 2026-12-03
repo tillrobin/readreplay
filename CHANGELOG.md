@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.3 (2026-12-03)
+
+- Fix: when `apply` or `from-sam --emit` wrote to named pipes and the whole output fitted into
+  the pipe buffer (inputs below about 1 MB per mate), the data could be lost if the reader opened
+  its end only after readreplay had finished; `readreplay-clean` then hung on small samples.
+  readreplay now waits for the reader before closing a named pipe.
+- New `readreplay-bench`: measures the first run, reading back stored cleaned reads versus
+  `readreplay apply`, optionally your own analysis fed either way and KneadData, on your own
+  server and samples, and reports sizes and the break-even point for storing cleaned reads.
+- README: benchmark section starts with the cost in practice: on an otherwise idle node,
+  MetaPhlAn 4.2.2 took the same time (within 4 %) whether it read stored gzipped cleaned reads
+  itself, through a pipe, or from `readreplay apply`, with identical profiles; storage versus
+  CPU prices follow, per-run figures come last as details.
+
 ## 0.1.2 (2026-12-01)
 
 - `apply` and `from-sam --emit`: when a run fails, output files it created are removed, so a

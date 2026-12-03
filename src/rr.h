@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RR_VERSION "0.1.2"
+#define RR_VERSION "0.1.3"
 #define RR_FORMAT_VERSION 1u
 
 /* ---------------- util.c ---------------- */
@@ -96,7 +96,7 @@ size_t name_core_len(const char *h, size_t tl);
 int single_open_check(const char *spec);    /* 1 if spec names regular files only */
 
 /* ---------------- out.c ---------------- */
-typedef struct { FILE *f; char *b; size_t n, cap, unit; int fifo; } out_t;
+typedef struct { FILE *f; char *b; size_t n, cap, unit; int fifo, named_fifo; uint64_t written; const char *path; } out_t;
 enum { NAMES_KNEADDATA = 0, NAMES_PLAIN = 1, NAMES_CORE = 2 };
 typedef struct {
     out_t o1, o2; int split, active, names;
