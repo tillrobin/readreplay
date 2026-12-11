@@ -330,6 +330,102 @@ def fig_metaphlan(mrows, th, out):
     plt.close(fig)
 
 
+def fig_headline(rows, mrows, th, out):
+    """Two plain bar charts for the top of the README: storage of the 24 public runs
+    (gzipped cleaned reads vs masks) and MetaPhlAn run time in the least favourable run
+    (stored gzipped cleaned reads vs readreplay apply)."""
+    cl = sum(r["cleaned_gzip_bytes"] for r in rows) / 1e9
+    mk = sum(r["mask_bytes"] for r in rows) / 1e9
+    worst = min(mrows, key=lambda r: r["kept_pairs"] / r["raw_pairs"])
+    st, rp = worst["stored_wall"], worst["replay_wall"]
+    fig, (a1, a2) = plt.subplots(1, 2, figsize=(9.6, 3.9), gridspec_kw=dict(wspace=0.45))
+    fig.subplots_adjust(left=0.07, right=0.97, top=0.80, bottom=0.17)
+    fig.patch.set_alpha(0)
+    labels = ["Cleaned reads\n(gzip)", "readreplay\nmask"]
+    for ax, vals, unit, title, sub in (
+        (a1, (cl, mk), "GB", "Storage", f"{len(rows)} public runs, human and mouse"),
+        (a2, (st, rp), "s", "MetaPhlAn run time",
+         f"least favourable run ({100 * worst['kept_pairs'] / worst['raw_pairs']:.0f} % of pairs kept)"),
+    ):
+        ax.bar([0, 1], vals, width=0.55, color=[th["alt"], th["rr"]], linewidth=0)
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels(labels if ax is a1 else ["Stored cleaned\nreads (gzip)", "readreplay\napply"],
+                           fontsize=11, color=th["text"])
+        ax.set_xlim(-0.6, 1.6)
+        ax.set_ylim(0, max(vals) * 1.42)
+        ax.yaxis.set_visible(False)
+        for s in ("top", "right", "left"):
+            ax.spines[s].set_visible(False)
+        ax.spines["bottom"].set_color(th["axis"])
+        ax.tick_params(axis="x", length=0, pad=6)
+        ax.set_facecolor("none")
+        for x, v in zip((0, 1), vals):
+            txt = (f"{v:.1f} {unit}" if v >= 1 else f"{v:.2f} {unit}") if unit == "GB" else f"{v:.0f} {unit}"
+            ax.text(x, v + max(vals) * 0.03, txt, ha="center", va="bottom", fontsize=12, color=th["text"],
+                    fontweight="bold")
+        ax.set_title(title, loc="left", fontsize=13, color=th["text"], fontweight="bold", pad=22)
+        ax.text(0, 1.02, sub, transform=ax.transAxes, ha="left", va="bottom", fontsize=9.5, color=th["text2"])
+    # arrow and factor: storage
+    a1.annotate("", xy=(1, cl * 0.17), xytext=(0.30, cl * 0.70),
+                arrowprops=dict(arrowstyle="-|>", color=th["text"], lw=1.6, connectionstyle="arc3,rad=-0.25"))
+    a1.text(0.80, cl * 0.70, f"{cl / mk:.0f}x\nsmaller", ha="left", va="center", fontsize=13,
+            color=th["text"], fontweight="bold")
+    # arrow and change: run time
+    ch = 100 * (rp - st) / st
+    top = max(st, rp)
+    a2.annotate("", xy=(1, top * 1.20), xytext=(0, top * 1.20),
+                arrowprops=dict(arrowstyle="-|>", color=th["text"], lw=1.6))
+    a2.text(0.5, top * 1.25, f"same run time ({ch:+.0f} %)".replace("-", "−"), ha="center",
+            va="bottom", fontsize=12, color=th["text"], fontweight="bold")
+    fig.savefig(out, transparent=True, metadata={"Date": None})
+    plt.close(fig)
+
+
+def fig_overview(th, out):
+    """Simple two-row overview of the workflow, drawn large enough to read on GitHub."""
+    from matplotlib.patches import FancyBboxPatch
+    fig = plt.figure(figsize=(9.6, 3.9))
+    fig.patch.set_alpha(0)
+    ax = fig.add_axes([0, 0, 1, 1])
+    ax.set_xlim(0, 98)
+    ax.set_ylim(0, 39)
+    ax.axis("off")
+
+    def box(x, y, w, h, title, sub, colour):
+        ax.add_patch(FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0,rounding_size=1.6",
+                                    facecolor=th["page"], edgecolor=colour, linewidth=2))
+        ax.text(x + w / 2, y + h * 0.63, title, ha="center", va="center", fontsize=12.5, color=th["text"],
+                fontweight="bold")
+        ax.text(x + w / 2, y + h * 0.28, sub, ha="center", va="center", fontsize=10, color=th["text2"])
+
+    def arrow(x0, y0, x1, y1):
+        ax.annotate("", xy=(x1, y1), xytext=(x0, y0),
+                    arrowprops=dict(arrowstyle="-|>", color=th["text2"], lw=1.8, shrinkA=0, shrinkB=0))
+
+    w, h = 24, 10
+    xs = (9, 41, 72)
+    yt, yb = 24, 4
+    ax.text(1, yt + h / 2, "Once per\nsample", ha="left", va="center", fontsize=10.5, color=th["text2"])
+    ax.text(1, yb + h / 2, "Every\nanalysis", ha="left", va="center", fontsize=10.5, color=th["text2"])
+    box(xs[0], yt, w, h, "Raw reads", "R1 + R2 .fastq.gz, kept", th["axis"])
+    box(xs[1], yt, w, h, "readreplay-clean", "trim + remove host", th["rr"])
+    box(xs[2], yt, w, h, "Mask (.rrm)", "~0.4 byte per read pair", th["rr"])
+    box(xs[0], yb, w, h, "Raw reads + mask", "same files as above", th["axis"])
+    box(xs[1], yb, w, h, "readreplay apply", "checksum-checked replay", th["rr"])
+    box(xs[2], yb, w, h, "Your analysis", "MetaPhlAn, HUMAnN, ...", th["axis"])
+    for y in (yt, yb):
+        arrow(xs[0] + w, y + h / 2, xs[1], y + h / 2)
+        arrow(xs[1] + w, y + h / 2, xs[2], y + h / 2)
+    # mask feeds the replay row
+    ax.annotate("", xy=(xs[0] + w * 0.80, yb + h + 0.4), xytext=(xs[2] + w / 2, yt - 0.4),
+                arrowprops=dict(arrowstyle="-|>", color=th["text2"], lw=1.4, linestyle=(0, (4, 3)),
+                                connectionstyle="arc3,rad=-0.12", shrinkA=2, shrinkB=2))
+    ax.text(48, 19, "cleaned reads are not stored", ha="center", va="center", fontsize=10,
+            color=th["text2"], style="italic")
+    fig.savefig(out, transparent=True, metadata={"Date": None})
+    plt.close(fig)
+
+
 def main():
     rows = load()
     wall = [r["kneaddata_wall_s"] / r["readreplay_wall_s"] for r in rows]
@@ -348,6 +444,9 @@ def main():
             print(f"MetaPhlAn {r['run']} ({r['reps']} reps): " + "; ".join(
                 f"{m} {r[m + '_wall']:.0f} s wall, {r[m + '_cpu']:.0f} s CPU" for m in r["modes"]))
     for name, th in THEMES.items():
+        fig_overview(th, os.path.join(HERE, f"overview_{name}.svg"))
+        if mrows:
+            fig_headline(rows, mrows, th, os.path.join(HERE, f"headline_{name}.svg"))
         fig_break_even(rows, th, os.path.join(HERE, f"break_even_{name}.svg"))
         if mrows:
             fig_metaphlan(mrows, th, os.path.join(HERE, f"metaphlan_overhead_{name}.svg"))
