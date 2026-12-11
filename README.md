@@ -2,47 +2,29 @@
 
 **Keep raw reads, not cleaned copies.** readreplay records *how* paired-end reads were cleaned
 (which pairs survived trimming and host removal, and how many bases were cut from each end) in a
-small mask file. Whenever a tool needs the cleaned reads, readreplay rebuilds them from the raw
-reads and the mask and streams them straight into the tool, checking the result against a
-checksum.
+small mask file, and rebuilds the cleaned reads from the raw reads whenever a tool needs them,
+checked against checksums.
 
-```mermaid
-flowchart LR
-    raw[("Raw reads<br/>R1 + R2 .fastq.gz<br/>kept anyway")]
+- **248 times less storage:** for 24 public human and mouse runs, the masks take 0.17 GB instead
+  of 41.2 GB of gzipped cleaned reads.
+- **No slowdown:** a MetaPhlAn run fed by `readreplay apply` took as long as one reading the
+  stored cleaned reads: 161 s instead of 160 s in the least favourable run, within 4 % in all
+  runs tested.
 
-    subgraph FIRST["1 · First run, once per sample: readreplay-clean"]
-        direction LR
-        trim["Trimmomatic<br/>KneadData defaults"] --> bt["bowtie2<br/>against the host"]
-        bt --> fs["readreplay from-sam<br/>checks each kept read<br/>against its raw read"]
-        fs -. "optional --emit" .-> emit["cleaned reads for<br/>the first analysis"]
-    end
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/overview_dark.svg">
+  <img alt="Overview: once per sample, readreplay-clean turns the raw reads into a small mask; for every analysis, readreplay apply rebuilds the cleaned reads from the raw reads and the mask and streams them into the analysis" src="docs/figures/overview_light.svg">
+</picture>
 
-    subgraph OLD["Cleaned reads from other tools"]
-        direction LR
-        kd[("KneadData, Hostile<br/>or Deacon output")] --> der["readreplay derive"]
-    end
-
-    mask[["Mask .rrm<br/>keep bit + 5'/3' trims<br/>+ checksums<br/>0.2-1.2 bytes per raw pair"]]
-
-    subgraph LATER["2 · Every later analysis"]
-        direction LR
-        app["readreplay apply<br/>raw reads + mask<br/>stops if a checksum<br/>does not match"] --> tools["MetaPhlAn, HUMAnN,<br/>assembly, ...<br/>via pipe or named pipe"]
-        ver["readreplay verify<br/>raw files and mask<br/>still match"]
-    end
-
-    raw --> trim
-    raw --> der
-    fs --> mask
-    der --> mask
-    mask --> app
-    mask --> ver
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/headline_dark.svg">
+  <img alt="Left: storage of 24 public runs, 41.2 GB of gzipped cleaned reads versus 0.17 GB of masks. Right: MetaPhlAn run time in the least favourable run, 160 s with stored cleaned reads versus 161 s with readreplay apply" src="docs/figures/headline_light.svg">
+</picture>
 
 Why: in shotgun metagenomics the cleaned copy of every library is usually stored next to the raw
 data, which roughly doubles storage, although it can be derived again. Running the cleaning
-step again for every analysis is costly, but *replaying* a recorded result costs about 1.6 times
-the CPU time of decompressing stored cleaned reads, and a MetaPhlAn run fed by `readreplay apply` was
-not slower than one reading the stored files (see [Benchmarks](#benchmarks)).
+step again for every analysis is costly; *replaying* a recorded result is not (see
+[Benchmarks](#benchmarks) for the measurements and a cost comparison).
 
 - **Small.** About 0.2 to 1 byte per raw read pair (median 0.4 in 24 public runs), 100 to 660 times
   smaller than gzipped cleaned reads (see [Benchmarks](#benchmarks)).
