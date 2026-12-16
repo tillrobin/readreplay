@@ -51,3 +51,6 @@ jobs:
           nextflow run . -profile test
           cat results_test/readreplay_summary.tsv
           awk -F'\t' 'NR > 1 && ($6 != "ok" || $7 != "ok") { bad = 1 } END { exit bad }' results_test/readreplay_summary.tsv
+          nextflow run . -profile test --extended true --outdir results_test_ext
+          awk -F'\t' 'NR > 1 && ($6 != "ok" || $7 != "ok") { bad = 1 } END { exit bad }' results_test_ext/readreplay_summary.tsv
+          for m in results_test_ext/masks/*.rrm; do ./readreplay info "$m" | grep -q '"dehosted"' || { echo "no dehosted set in $m"; exit 1; }; done

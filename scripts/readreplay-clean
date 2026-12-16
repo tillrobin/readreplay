@@ -5,7 +5,7 @@
 # Optionally the cleaned pairs are emitted at the same time (e.g. straight into a profiler).
 set -euo pipefail
 
-VERSION=0.1.3
+VERSION=0.2.0
 PROG=readreplay-clean
 
 usage() {
@@ -25,6 +25,10 @@ optional:
   --emit FILE          also write cleaned pairs, interleaved ('-' = stdout)
   --emit1 F --emit2 F  also write cleaned pairs to two files or named pipes
   --names STYLE        read names of emitted pairs: kneaddata (default), plain, core
+  --extended           also record what is needed to rebuild two more read sets later:
+                       'dehosted' (host removed, not trimmed) and 'trimmed' (trimmed, host kept).
+                       Pairs removed by the trimmer are screened for host reads in a second, short
+                       bowtie2 pass at full length. Makes the mask somewhat larger.
   --sequencer-source S adapter set as in KneadData: NexteraPE (default), TruSeq2, TruSeq3, none
   --adapters FILE      adapter FASTA (default: from the Trimmomatic installation)
   --trimmomatic-options "..."  replace the KneadData default trimming steps entirely
@@ -47,7 +51,7 @@ killtree() {   # a process and everything it started (e.g. bowtie2 wrapper -> bo
 }
 
 R1="" R2="" IDX="" OUT="" THREADS=4 EMIT="" EMIT1="" EMIT2="" NAMES=kneaddata SRC=NexteraPE
-ADAPTERS="" TRIM_OPTS="" BT2_OPTS="--very-sensitive-local" TRIMMO_CMD="" STATS="" LOGDIR="" TMPD="${TMPDIR:-/tmp}"
+ADAPTERS="" TRIM_OPTS="" BT2_OPTS="--very-sensitive-local" TRIMMO_CMD="" STATS="" LOGDIR="" TMPD="${TMPDIR:-/tmp}" EXT=0
 while [ $# -gt 0 ]; do
     case "$1" in
         -1) R1=$2; shift 2 ;;
@@ -59,6 +63,7 @@ while [ $# -gt 0 ]; do
         --emit1) EMIT1=$2; shift 2 ;;
         --emit2) EMIT2=$2; shift 2 ;;
         --names) NAMES=$2; shift 2 ;;
+        --extended) EXT=1; shift ;;
         --sequencer-source) SRC=$2; shift 2 ;;
         --adapters) ADAPTERS=$2; shift 2 ;;
         --trimmomatic-options) TRIM_OPTS=$2; shift 2 ;;
@@ -167,7 +172,8 @@ cat > "$W/meta.json" <<EOF
  "trimming": {"tool": "Trimmomatic", "version": $(js "$TRIMMO_VERSION"), "steps": $(js "$TRIM_OPTS"),
               "adapter_file": $(js "$(basename -- "${ADAPTERS:-none}")"), "adapter_md5": $(js "$ADAPTER_MD5"), "phred": 33},
  "host_removal": {"tool": "bowtie2", "version": $(js "$BT2_VERSION"), "options": $(js "$BT2_OPTS --phred33"),
-                  "index": $(js "$(basename -- "$IDX")"), "index_first_file_bytes": $IDXSIZE, "pair_mode": "strict"}}
+                  "index": $(js "$(basename -- "$IDX")"), "index_first_file_bytes": $IDXSIZE, "pair_mode": "strict"}$(
+ [ "$EXT" -eq 1 ] && printf ',\n "extended": {"qc_failed_pairs": "screened at full length with the same bowtie2 options and index; a pair is host if either mate aligned"}')}
 EOF
 
 # ---------------- streaming run ----------------
@@ -187,6 +193,32 @@ EMIT_ARGS=()
 declare -A STEP=() RC=()
 NSTEP=0 NDONE=0
 start_step() { local name=$1; shift; "$@" & STEP[$!]=$name; PIDS+=("$!"); NSTEP=$((NSTEP + 1)); }
+# wait for all started steps; on the first failure stop the others. Sets FAIL ("" = all succeeded).
+wait_steps() {
+    local p q running
+    FAIL=""
+    while [ "$NDONE" -lt "$NSTEP" ]; do
+        running=" $(jobs -rp | tr '\n' ' ') "
+        for p in "${!STEP[@]}"; do
+            [ -n "${RC[$p]:-}" ] && continue
+            case "$running" in *" $p "*) continue ;; esac
+            if wait "$p"; then RC[$p]=0; else RC[$p]=$?; fi
+            NDONE=$((NDONE + 1))
+            if [ "${RC[$p]}" -ne 0 ] && [ -z "$FAIL" ]; then
+                FAIL="${STEP[$p]} (exit ${RC[$p]})"
+                for q in "${!STEP[@]}"; do [ -z "${RC[$q]:-}" ] && killtree "$q"; done
+            fi
+        done
+        [ "$NDONE" -lt "$NSTEP" ] && sleep 1
+    done
+    PIDS=()
+    STEP=() RC=()
+    NSTEP=0 NDONE=0
+}
+STAGE=$OUT
+[ "$EXT" -eq 1 ] && STAGE=$W/stage1.rrm
+EXT_ARGS=()
+[ "$EXT" -eq 1 ] && EXT_ARGS=(--extended)
 # 1. raw pairs with KneadData-style names (<name>#0/1, #0/2)
 start_step raw-reader readreplay apply -q --names kneaddata --no-size-check -1 "$W/raw1" -2 "$W/raw2" - "$R1" "$R2"
 # 2. Trimmomatic; unpaired survivors are not part of KneadData's paired output
@@ -197,27 +229,13 @@ start_step interleave readreplay apply -q --names kneaddata -o "$W/inter" - "$W/
 start_step bowtie2 bash -c 'o=$0 e=$1; shift; exec "$@" > "$o" 2> "$e"' "$W/sam" "$BLOG" bowtie2 -p "$THREADS" --reorder --no-hd \
     "${BT2_ARGS[@]}" --phred33 -x "$IDX" -U "$W/inter"
 # 5. mask (+ optional cleaned output on stdout or to files)
-start_step from-sam readreplay from-sam -o "$OUT" --meta "$W/meta.json" --stats "$SJSON" "${EMIT_ARGS[@]}" "$R1" "$R2" "$W/sam"
+start_step from-sam readreplay from-sam -o "$STAGE" --meta "$W/meta.json" --stats "$SJSON" "${EXT_ARGS[@]}" \
+    "${EMIT_ARGS[@]}" "$R1" "$R2" "$W/sam"
 
-fail=""
-while [ "$NDONE" -lt "$NSTEP" ]; do
-    running=" $(jobs -rp | tr '\n' ' ') "
-    for p in "${!STEP[@]}"; do
-        [ -n "${RC[$p]:-}" ] && continue
-        case "$running" in *" $p "*) continue ;; esac
-        if wait "$p"; then RC[$p]=0; else RC[$p]=$?; fi
-        NDONE=$((NDONE + 1))
-        if [ "${RC[$p]}" -ne 0 ] && [ -z "$fail" ]; then
-            fail="${STEP[$p]} (exit ${RC[$p]})"
-            for q in "${!STEP[@]}"; do [ -z "${RC[$q]:-}" ] && killtree "$q"; done
-        fi
-    done
-    [ "$NDONE" -lt "$NSTEP" ] && sleep 1
-done
-PIDS=()
-if [ -n "$fail" ]; then
+wait_steps
+if [ -n "$FAIL" ]; then
     rm -f -- "$OUT"
-    die "failed: $fail; logs: $TLOG, $BLOG"
+    die "failed: $FAIL; logs: $TLOG, $BLOG"
 fi
 grep -q "TrimmomaticPE: Completed successfully" "$TLOG" || { rm -f -- "$OUT"; die "Trimmomatic did not report success (see $TLOG)"; }
 
@@ -230,6 +248,37 @@ read -r J_RAW J_SAM <<< "$(python3 -c 'import json,sys; d=json.load(open(sys.arg
 [ "${T_IN:-x}" = "$J_RAW" ] || { rm -f -- "$OUT"; die "Trimmomatic read ${T_IN:-?} pairs, readreplay $J_RAW"; }
 [ "${T_BOTH:-x}" = "$J_SAM" ] || { rm -f -- "$OUT"; die "Trimmomatic kept ${T_BOTH:-?} pairs, the SAM had $J_SAM"; }
 [ "${NB2:-x}" = "$((2 * J_SAM))" ] || { rm -f -- "$OUT"; die "bowtie2 aligned ${NB2:-?} reads, expected $((2 * J_SAM))"; }
+
+# ---------------- extended: screen the pairs removed by the trimmer ----------------
+if [ "$EXT" -eq 1 ]; then
+    NFAIL=$((J_RAW - J_SAM))
+    BLOG2=$LOGDIR/$BASE.bowtie2_qcfailed.log
+    S2JSON=$W/stats_addhost.json
+    log "screening $NFAIL pairs removed by trimming (full length) against $(basename -- "$IDX")"
+    if [ "$NFAIL" -gt 0 ]; then
+        mkfifo "$W/fail" "$W/sam2"
+        start_step qcfailed-reader readreplay apply -q --reads qc-failed --names kneaddata -o "$W/fail" "$STAGE" "$R1" "$R2"
+        start_step bowtie2-qcfailed bash -c 'o=$0 e=$1; shift; exec "$@" > "$o" 2> "$e"' "$W/sam2" "$BLOG2" bowtie2 -p "$THREADS" \
+            --reorder --no-hd "${BT2_ARGS[@]}" --phred33 -x "$IDX" -U "$W/fail"
+        start_step add-host readreplay add-host -o "$OUT" --stats "$S2JSON" "$STAGE" "$R1" "$R2" "$W/sam2"
+    else
+        start_step add-host readreplay add-host -o "$OUT" --stats "$S2JSON" "$STAGE" "$R1" "$R2"
+    fi
+    wait_steps
+    if [ -n "$FAIL" ]; then
+        rm -f -- "$OUT"
+        die "failed: $FAIL; logs: $BLOG2"
+    fi
+    if [ "$NFAIL" -gt 0 ]; then
+        NB3=$(awk '/reads; of these:/{print $1; exit}' "$BLOG2")
+        [ "${NB3:-x}" = "$((2 * NFAIL))" ] || { rm -f -- "$OUT"; die "bowtie2 screened ${NB3:-?} reads of qc-failed pairs, expected $((2 * NFAIL))"; }
+    fi
+    readreplay info "$OUT" > /dev/null || { rm -f -- "$OUT"; die "the extended mask does not read back"; }
+    # one JSON object: the first-run statistics plus the screening result
+    sed -e 's/}[[:space:]]*$//' "$SJSON" | tr -d '\n' > "$W/stats_merged.json"
+    printf ', "add_host": %s}\n' "$(tr -d '\n' < "$S2JSON")" >> "$W/stats_merged.json"
+    SJSON=$W/stats_merged.json
+fi
 
 if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
 log "done: $(basename -- "$OUT")"

@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- New: two more read sets per mask. `readreplay-clean --extended` records what is needed to
+  rebuild `dehosted` (host removed, not trimmed) and `trimmed` (trimmed, host not removed) read
+  pairs in addition to the cleaned ones; `readreplay apply --reads dehosted|trimmed` writes them.
+  Pairs that fail trimming are aligned to the host at full length in a second, short bowtie2
+  pass, so the `dehosted` set contains no unchecked pairs.
+- New `readreplay add-host` (the second pass) and `from-sam --extended`.
+- Mask format: optional extension sections (ids 0x8001 to 0x8011) for these sets, each set with
+  its own checksums. The format version stays 1: readreplay 0.1.x skips the new sections and
+  reads extended masks as ordinary masks. Ordinary masks are unchanged.
+- `readreplay verify` checks every read set a mask records, in one pass.
+- Fix: `from-sam` now restores reads that the aligner reports on the reverse strand (SAM stores
+  them reverse-complemented). Ordinary runs were not affected, since they only use unaligned reads.
+- Nextflow: parameter `--extended` (mode clean).
+- Tests: the `trimmed` set is compared with a standalone Trimmomatic run, the `dehosted` set
+  with the true origin of every synthetic read pair.
+
 ## 0.1.3 (2026-12-03)
 
 - Fix: when `apply` or `from-sam --emit` wrote to named pipes and the whole output fitted into

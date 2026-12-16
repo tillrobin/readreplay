@@ -57,6 +57,27 @@ static uint32_t *dec_trims(const uint8_t *s, size_t sl, uint64_t n, const char *
 
 /* ---------------- builder ---------------- */
 void mb_init(mbuild_t *B) { memset(B, 0, sizeof *B); }
+void mb_extended(mbuild_t *B) {
+    if (B->n_raw) die("internal: extended mode must be set before the first pair");
+    B->ext = 1;
+    B->sum_trimmed.present = 1;
+}
+
+static inline void bits_push(bits_t *T, int v) {
+    if (v) T->cur |= (uint8_t)(1u << (T->n & 7));
+    T->n++;
+    if ((T->n & 7) == 0) {
+        buf_byte(&T->b, T->cur);
+        T->cur = 0;
+    }
+}
+static void bits_finish(bits_t *T) {
+    if (T->n & 7) {
+        buf_byte(&T->b, T->cur);
+        T->cur = 0;
+    }
+    if (T->b.n != (T->n + 7) / 8) die("internal: bit field length");
+}
 
 static inline void mb_bit(mbuild_t *B, int keep) {
     if (keep) B->cur |= (uint8_t)(1u << (B->n_raw & 7));
@@ -67,7 +88,41 @@ static inline void mb_bit(mbuild_t *B, int keep) {
     }
 }
 
-void mb_drop(mbuild_t *B) { mb_bit(B, 0); }
+/* pair not kept; in extended mode this means "removed by the trimmer" */
+void mb_drop(mbuild_t *B) {
+    if (B->ext) bits_push(&B->qc, 0);
+    mb_bit(B, 0);
+}
+
+static void sum_pair(rrsum_t *S, const block_t *b[2], const rec_t *r[2], const uint32_t o[2], const uint32_t l[2]) {
+    for (int m = 0; m < 2; m++) rrsum_add(S, m, b[m]->d + r[m]->s + o[m], b[m]->d + r[m]->q + o[m], l[m]);
+    S->pairs++;
+}
+
+/* pair survived trimming but was removed as host (extended mode only) */
+void mb_host(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
+             const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2) {
+    if (!B->ext) {
+        mb_drop(B);
+        return;
+    }
+    const block_t *b[2] = { b1, b2 };
+    const rec_t *r[2] = { r1, r2 };
+    uint32_t o[2] = { o1, o2 }, l[2] = { l1, l2 };
+    for (int m = 0; m < 2; m++) {
+        if ((uint64_t)o[m] + l[m] > r[m]->sl) die("internal: trimmed read exceeds raw read");
+        uint32_t t3 = r[m]->sl - o[m] - l[m];
+        enc_trim(&B->xt5[m], o[m]);
+        enc_trim(&B->xt3[m], t3);
+        if (o[m]) B->anyx5[m] = 1;
+        if (t3) B->anyx3[m] = 1;
+    }
+    sum_pair(&B->sum_trimmed, b, r, o, l);
+    bits_push(&B->qc, 1);
+    B->n_qc++;
+    B->n_xtra++;
+    mb_bit(B, 0);
+}
 
 void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
              const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2) {
@@ -87,7 +142,23 @@ void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint3
         B->bases[m] += l[m];
     }
     B->n_kept++;
+    if (B->ext) {
+        sum_pair(&B->sum_trimmed, b, r, o, l);
+        bits_push(&B->qc, 1);
+        B->n_qc++;
+    }
     mb_bit(B, 1);
+}
+
+static void add_stored(buf_t *table, buf_t *data, uint32_t id, uint32_t crc, uint64_t raw_len, const uint8_t *z, uint64_t zl,
+                       uint32_t *nsec) {
+    if (*nsec >= MAX_SECTIONS) die("internal: too many sections");
+    put_u32(table, id);
+    put_u32(table, crc);
+    put_u64(table, raw_len);
+    put_u64(table, zl);
+    buf_put(data, z, (size_t)zl);
+    (*nsec)++;
 }
 
 static void add_section(buf_t *table, buf_t *data, uint32_t id, const uint8_t *raw, size_t raw_len, uint32_t *nsec) {
@@ -101,8 +172,37 @@ static void add_section(buf_t *table, buf_t *data, uint32_t id, const uint8_t *r
     put_u64(table, (uint64_t)zl);
     buf_put(data, z, zl);
     free(z);
+    if (*nsec >= MAX_SECTIONS) die("internal: too many sections");
     (*nsec)++;
 }
+
+void rrsum_encode(const rrsum_t *S, uint8_t out[RRSUM_BYTES]) {
+    buf_t b = { 0 };
+    put_u64(&b, S->pairs);
+    put_u64(&b, S->bases[0]);
+    put_u64(&b, S->bases[1]);
+    put_u32(&b, S->dseq[0]);
+    put_u32(&b, S->dqual[0]);
+    put_u32(&b, S->dseq[1]);
+    put_u32(&b, S->dqual[1]);
+    if (b.n != RRSUM_BYTES) die("internal: sum size");
+    memcpy(out, b.d, RRSUM_BYTES);
+    buf_free(&b);
+}
+static void rrsum_decode(const uint8_t *p, rrsum_t *S) {
+    S->present = 1;
+    S->pairs = get_u64(p);
+    S->bases[0] = get_u64(p + 8);
+    S->bases[1] = get_u64(p + 16);
+    S->dseq[0] = get_u32(p + 24);
+    S->dqual[0] = get_u32(p + 28);
+    S->dseq[1] = get_u32(p + 32);
+    S->dqual[1] = get_u32(p + 36);
+}
+
+/* header + table + data, written atomically (path.tmpPID + fsync + rename) */
+static uint64_t write_file(const char *path, uint64_t n_raw, uint64_t n_kept, const uint64_t bases[2],
+                           const uint32_t dseq[2], const uint32_t dqual[2], buf_t *table, buf_t *data, uint32_t nsec);
 
 uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const char *meta) {
     if (B->n_raw & 7) {
@@ -110,7 +210,7 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
         B->cur = 0;
     }
     if (B->keep.n != (B->n_raw + 7) / 8) die("internal: bit field length");
-    buf_t table = { 0 }, data = { 0 }, hdr = { 0 };
+    buf_t table = { 0 }, data = { 0 };
     uint32_t nsec = 0;
     add_section(&table, &data, SEC_KEEP, B->keep.d, B->keep.n, &nsec);
     if (B->any3[0]) add_section(&table, &data, SEC_TRIM3_R1, B->t3[0].d, B->t3[0].n, &nsec);
@@ -119,22 +219,59 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
     if (B->any5[1]) add_section(&table, &data, SEC_TRIM5_R2, B->t5[1].d, B->t5[1].n, &nsec);
     if (rawfiles) add_section(&table, &data, SEC_RAWFILES, (const uint8_t *)rawfiles, strlen(rawfiles), &nsec);
     if (meta) add_section(&table, &data, SEC_META, (const uint8_t *)meta, strlen(meta), &nsec);
+    if (B->ext) {
+        bits_finish(&B->qc);
+        if (B->qc.n != B->n_raw || B->n_qc < B->n_kept || B->n_xtra != B->n_qc - B->n_kept)
+            die("internal: extended counts");
+        add_section(&table, &data, SEC_QC, B->qc.b.d, B->qc.b.n, &nsec);
+        if (B->anyx3[0]) add_section(&table, &data, SEC_XTRIM3_R1, B->xt3[0].d, B->xt3[0].n, &nsec);
+        if (B->anyx3[1]) add_section(&table, &data, SEC_XTRIM3_R2, B->xt3[1].d, B->xt3[1].n, &nsec);
+        if (B->anyx5[0]) add_section(&table, &data, SEC_XTRIM5_R1, B->xt5[0].d, B->xt5[0].n, &nsec);
+        if (B->anyx5[1]) add_section(&table, &data, SEC_XTRIM5_R2, B->xt5[1].d, B->xt5[1].n, &nsec);
+        uint8_t sb[RRSUM_BYTES];
+        rrsum_encode(&B->sum_trimmed, sb);
+        add_section(&table, &data, SEC_SUM_TRIMMED, sb, RRSUM_BYTES, &nsec);
+    }
+    uint64_t total = write_file(path, B->n_raw, B->n_kept, B->bases, B->dseq, B->dqual, &table, &data, nsec);
+    buf_free(&table);
+    buf_free(&data);
+    return total;
+}
 
+uint64_t mask_rewrite(const mask_t *M, const char *path, const newsec_t *add, int nadd) {
+    buf_t table = { 0 }, data = { 0 };
+    uint32_t nsec = 0;
+    for (int i = 0; i < M->nsecs; i++) {
+        const secref_t *e = &M->secs[i];
+        int replaced = 0;
+        for (int j = 0; j < nadd; j++) if (add[j].id == e->id) replaced = 1;
+        if (!replaced) add_stored(&table, &data, e->id, e->crc, e->raw_len, e->z, e->z_len, &nsec);
+    }
+    for (int j = 0; j < nadd; j++) add_section(&table, &data, add[j].id, add[j].raw, add[j].len, &nsec);
+    uint64_t total = write_file(path, M->n_raw, M->n_kept, M->bases, M->dseq, M->dqual, &table, &data, nsec);
+    buf_free(&table);
+    buf_free(&data);
+    return total;
+}
+
+static uint64_t write_file(const char *path, uint64_t n_raw, uint64_t n_kept, const uint64_t bases[2],
+                           const uint32_t dseq[2], const uint32_t dqual[2], buf_t *table, buf_t *data, uint32_t nsec) {
+    buf_t hdr = { 0 };
     buf_put(&hdr, MAGIC, 8);
     put_u32(&hdr, RR_FORMAT_VERSION);
     put_u32(&hdr, nsec);
-    put_u64(&hdr, B->n_raw);
-    put_u64(&hdr, B->n_kept);
-    put_u64(&hdr, B->bases[0]);
-    put_u64(&hdr, B->bases[1]);
-    put_u32(&hdr, B->dseq[0]);
-    put_u32(&hdr, B->dqual[0]);
-    put_u32(&hdr, B->dseq[1]);
-    put_u32(&hdr, B->dqual[1]);
+    put_u64(&hdr, n_raw);
+    put_u64(&hdr, n_kept);
+    put_u64(&hdr, bases[0]);
+    put_u64(&hdr, bases[1]);
+    put_u32(&hdr, dseq[0]);
+    put_u32(&hdr, dqual[0]);
+    put_u32(&hdr, dseq[1]);
+    put_u32(&hdr, dqual[1]);
     put_u32(&hdr, 0);            /* flags */
     put_u32(&hdr, 0);            /* reserved */
     if (hdr.n != HDR_FIXED) die("internal: header size");
-    buf_put(&hdr, table.d, table.n);
+    buf_put(&hdr, table->d, table->n);
     put_u32(&hdr, (uint32_t)crc32(0, hdr.d, (uInt)hdr.n));
 
     size_t pl = strlen(path);
@@ -142,7 +279,7 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
     snprintf(tmp, pl + 16, "%s.tmp%ld", path, (long)getpid());
     FILE *f = fopen(tmp, "wb");
     if (!f) die("cannot create %s: %s", tmp, strerror(errno));
-    if (fwrite(hdr.d, 1, hdr.n, f) != hdr.n || (data.n && fwrite(data.d, 1, data.n, f) != data.n) || fflush(f) ||
+    if (fwrite(hdr.d, 1, hdr.n, f) != hdr.n || (data->n && fwrite(data->d, 1, data->n, f) != data->n) || fflush(f) ||
         fsync(fileno(f)) || fclose(f)) {
         unlink(tmp);
         die("cannot write %s: %s", tmp, strerror(errno));
@@ -151,19 +288,20 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
         unlink(tmp);
         die("cannot rename %s to %s: %s", tmp, path, strerror(errno));
     }
-    uint64_t total = hdr.n + data.n;
+    uint64_t total = hdr.n + data->n;
     free(tmp);
-    buf_free(&table);
-    buf_free(&data);
     buf_free(&hdr);
     return total;
 }
 
 void mb_free(mbuild_t *B) {
     buf_free(&B->keep);
+    buf_free(&B->qc.b);
     for (int m = 0; m < 2; m++) {
         buf_free(&B->t3[m]);
         buf_free(&B->t5[m]);
+        buf_free(&B->xt3[m]);
+        buf_free(&B->xt5[m]);
     }
 }
 
@@ -177,6 +315,14 @@ static const char *sec_name(uint32_t id) {
         case SEC_TRIM5_R2: return "trim5_r2";
         case SEC_RAWFILES: return "rawfiles";
         case SEC_META: return "meta";
+        case SEC_QC: return "qc";
+        case SEC_HOST: return "host";
+        case SEC_XTRIM3_R1: return "xtrim3_r1";
+        case SEC_XTRIM3_R2: return "xtrim3_r2";
+        case SEC_XTRIM5_R1: return "xtrim5_r1";
+        case SEC_XTRIM5_R2: return "xtrim5_r2";
+        case SEC_SUM_TRIMMED: return "sum_trimmed";
+        case SEC_SUM_DEHOSTED: return "sum_dehosted";
         default: return "unknown";
     }
 }
@@ -212,14 +358,21 @@ void mask_read(const char *path, mask_t *M) {
 
     size_t pos = hl + 4;
     int have_keep = 0;
+    uint8_t *xraw[4] = { NULL, NULL, NULL, NULL };   /* extension trims, decoded once n_qc is known */
+    size_t xlen[4] = { 0, 0, 0, 0 };
     for (uint32_t i = 0; i < nsec; i++) {
         const uint8_t *e = d + HDR_FIXED + (size_t)i * SEC_ENTRY;
         uint32_t id = get_u32(e), crc = get_u32(e + 4);
         uint64_t raw_len = get_u64(e + 8), zl = get_u64(e + 16);
         if (zl > fl - pos) die("%s: section %u exceeds file size", path, id);
         if ((uint32_t)crc32(0, d + pos, (uInt)zl) != crc) die("%s: checksum mismatch in section %s", path, sec_name(id));
-        if (id < 32) M->stored[id] = zl;
-        int known = id == SEC_KEEP || (id >= SEC_TRIM3_R1 && id <= SEC_TRIM5_R2) || id == SEC_RAWFILES || id == SEC_META;
+        for (int j = 0; j < M->nsecs; j++)
+            if (M->secs[j].id == id) die("%s: duplicate section %s (%u)", path, sec_name(id), id);
+        M->secs[M->nsecs++] = (secref_t){ id, crc, raw_len, zl, d + pos };
+        if (sec_slot(id) >= 0) M->stored[sec_slot(id)] = zl;
+        int known = id == SEC_KEEP || (id >= SEC_TRIM3_R1 && id <= SEC_TRIM5_R2) || id == SEC_RAWFILES || id == SEC_META ||
+                    id == SEC_QC || id == SEC_HOST || (id >= SEC_XTRIM3_R1 && id <= SEC_XTRIM5_R2) ||
+                    id == SEC_SUM_TRIMMED || id == SEC_SUM_DEHOSTED;
         if (!known) {
             if (id & 0x8000u) { pos += zl; continue; }   /* optional section from a newer writer */
             die("%s: unknown required section %u (written by a newer readreplay?)", path, id);
@@ -255,6 +408,20 @@ void mask_read(const char *path, mask_t *M) {
                 M->meta = (char *)raw;
                 raw = NULL;
                 break;
+            case SEC_QC: case SEC_HOST:
+                if (raw_len != (M->n_raw + 7) / 8) die("%s: %s bit field has the wrong length", path, sec_name(id));
+                if (id == SEC_QC) M->qc = raw; else M->host = raw;
+                raw = NULL;
+                break;
+            case SEC_XTRIM3_R1: case SEC_XTRIM3_R2: case SEC_XTRIM5_R1: case SEC_XTRIM5_R2:
+                xraw[id - SEC_XTRIM3_R1] = raw;
+                xlen[id - SEC_XTRIM3_R1] = (size_t)raw_len;
+                raw = NULL;
+                break;
+            case SEC_SUM_TRIMMED: case SEC_SUM_DEHOSTED:
+                if (raw_len != RRSUM_BYTES) die("%s: section %s has the wrong length", path, sec_name(id));
+                rrsum_decode(raw, id == SEC_SUM_TRIMMED ? &M->sum_trimmed : &M->sum_dehosted);
+                break;
         }
         free(raw);
         pos += zl;
@@ -268,14 +435,51 @@ void mask_read(const char *path, mask_t *M) {
         if (last >> (M->n_raw & 7)) die("%s: bits set beyond the last raw pair", path);
     }
     if (c != M->n_kept) die("%s: %llu kept bits but header says %llu", path, (unsigned long long)c, (unsigned long long)M->n_kept);
-    free(d);
+
+    /* extensions: consistency with the keep bit field */
+    uint8_t lastmask = (M->n_raw & 7) ? (uint8_t)((1u << (M->n_raw & 7)) - 1) : 0xff;
+    if (M->qc) {
+        for (size_t i = 0; i < M->keep_len; i++) {
+            if (M->keep[i] & ~M->qc[i]) die("%s: a kept pair is marked as removed by trimming", path);
+            M->n_qc += (uint64_t)__builtin_popcount(M->qc[i]);
+        }
+        if (M->keep_len && (M->qc[M->keep_len - 1] & ~lastmask)) die("%s: qc bits set beyond the last raw pair", path);
+        M->n_xtra = M->n_qc - M->n_kept;
+    }
+    if ((xraw[0] || xraw[1] || xraw[2] || xraw[3]) && !M->qc) die("%s: host-pair trims without a qc section", path);
+    for (int j = 0; j < 4; j++) {
+        if (!xraw[j]) continue;
+        uint32_t **slot = j == 0 ? &M->xt3[0] : j == 1 ? &M->xt3[1] : j == 2 ? &M->xt5[0] : &M->xt5[1];
+        *slot = dec_trims(xraw[j], xlen[j], M->n_xtra, sec_name(SEC_XTRIM3_R1 + (uint32_t)j));
+        free(xraw[j]);
+    }
+    if (M->host) {
+        if (!M->qc) die("%s: host section without a qc section", path);
+        for (size_t i = 0; i < M->keep_len; i++) {
+            if (M->host[i] & M->keep[i]) die("%s: a kept pair is marked as host", path);
+            if ((M->host[i] & M->qc[i]) != (M->qc[i] & ~M->keep[i]))
+                die("%s: host and keep bit fields disagree for pairs that survived trimming", path);
+            M->n_host += (uint64_t)__builtin_popcount(M->host[i]);
+        }
+        if (M->keep_len && (M->host[M->keep_len - 1] & ~lastmask)) die("%s: host bits set beyond the last raw pair", path);
+    }
+    if (M->sum_trimmed.present && (!M->qc || M->sum_trimmed.pairs != M->n_qc))
+        die("%s: sum_trimmed does not match the qc section", path);
+    if (M->sum_dehosted.present && (!M->host || M->sum_dehosted.pairs != M->n_raw - M->n_host))
+        die("%s: sum_dehosted does not match the host section", path);
+    M->file = d;
 }
 
 void mask_free(mask_t *M) {
     free(M->keep);
+    free(M->qc);
+    free(M->host);
+    free(M->file);
     for (int m = 0; m < 2; m++) {
         free(M->t3[m]);
         free(M->t5[m]);
+        free(M->xt3[m]);
+        free(M->xt5[m]);
     }
     free(M->rawfiles);
     free(M->meta);

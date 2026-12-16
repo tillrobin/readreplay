@@ -54,6 +54,38 @@ that alter line endings or strip the eighth bit are detected.
 Ids with bit 15 set (`0x8000` and above) are optional extensions: readers that do not know them
 skip them. Any other unknown id is an error.
 
+### Extension sections (readreplay 0.2 and later)
+
+Written by `from-sam --extended` and `add-host`, they let a mask rebuild two more read sets (see
+*Read sets* below). All are optional; a reader that does not know them still rebuilds the clean set.
+
+| Id | Name | Content (uncompressed) |
+|---|---|---|
+| 0x8001 | qc | bit field over all raw pairs as for `keep`; 1 = the pair survived trimming. Every kept pair has its qc bit set |
+| 0x8002 | host | bit field over all raw pairs; 1 = the pair was classed as host. Requires `qc`. For pairs with qc = 1, host = not keep; for pairs with qc = 0, it is the result of aligning the untrimmed pair |
+| 0x8003 | xtrim3_r1 | bases removed from the 3' end of R1, for each pair with qc = 1 and keep = 0 (host pairs that survived trimming), in raw order; same coding as the trim sections (absent = all 0) |
+| 0x8004 | xtrim3_r2 | same for R2 |
+| 0x8005 | xtrim5_r1 | 5' end of R1, same pairs |
+| 0x8006 | xtrim5_r2 | 5' end of R2, same pairs |
+| 0x8010 | sum_trimmed | 40 bytes: number of pairs (u64), bases R1 (u64), bases R2 (u64), CRC-32 of the R1 sequences, R1 qualities, R2 sequences, R2 qualities (u32 each) of the `trimmed` set |
+| 0x8011 | sum_dehosted | same layout for the `dehosted` set; requires `host` |
+
+Readers check that every kept pair has qc = 1, that no kept pair is marked as host, that host
+equals "not kept" among the pairs that survived trimming, and that the pair counts in the sum
+sections match the bit fields.
+
+## Read sets
+
+| Set | Pairs | Bases of each mate | Checksums |
+|---|---|---|---|
+| clean | keep = 1 | `S[a : L − z]` with the trim sections | header |
+| trimmed | qc = 1 | kept pairs as for clean; other pairs `S[a : L − z]` with the xtrim sections | `sum_trimmed` |
+| dehosted | host = 0 | `S` (full length) | `sum_dehosted` |
+| qc-failed | qc = 0 | `S` (full length) | none (count only) |
+
+Within a set, pairs keep their raw order. The checksums of a set are computed as for the clean set
+(see *Checksums*).
+
 ### Trim values
 
 Each value is one byte if it is below 255. Otherwise the byte 255 is followed by the value as a

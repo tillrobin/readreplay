@@ -76,6 +76,77 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     expect_ok "derive with 5' trims" readreplay derive -q -o hd.rrm "$R1" "$R2" h1.fq h2.fq
     readreplay apply -q hd.rrm "$R1" "$R2" > hd_apply.fq
     same "derive with 5' trims round trip" hd_apply.fq h.fq
+    # ---------- extended masks: read sets "trimmed" and "dehosted" ----------
+    norm() { awk 'NR%4==1{n=$1; sub(/^@/,"",n); sub(/\/[12]$/,"",n); sub(/#0$/,"",n)} NR%4==2{q=$0} NR%4==0{print n"\t"q"\t"$0}' "$1"; }
+    expect_ok "readreplay-clean --extended" readreplay-clean -1 "$R1" -2 "$R2" -x host -o x.rrm -t 2 --extended \
+        --emit1 xe1.fq --emit2 xe2.fq --stats x.json
+    same "--extended does not change the emitted clean R1" xe1.fq e1.fq
+    readreplay apply -q -1 xc1.fq -2 xc2.fq x.rrm "$R1" "$R2"
+    same "clean set of an extended mask == plain mask (R2)" xc2.fq a2.fq
+    IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
+    zcat "${L1[@]}" > x_raw1.fq; zcat "${L2[@]}" > x_raw2.fq
+    TJ=${TRIMMOMATIC_JAR:-}
+    trimmo() { if [ -n "$TJ" ]; then java -jar "$TJ" "$@"; else trimmomatic "$@"; fi; }
+    TOPTS=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["meta"]["provenance"]["trimming"]["steps"])' < <(readreplay info x.rrm))
+    read -r -a TA <<< "$TOPTS"
+    trimmo PE -threads 2 -phred33 x_raw1.fq x_raw2.fq xt_ref1.fq /dev/null xt_ref2.fq /dev/null "${TA[@]}" > /dev/null 2>&1
+    readreplay apply -q --reads trimmed -1 xt1.fq -2 xt2.fq x.rrm "$R1" "$R2"
+    if cmp -s <(norm xt1.fq) <(norm xt_ref1.fq) && cmp -s <(norm xt2.fq) <(norm xt_ref2.fq); then
+        ok "--reads trimmed == Trimmomatic run on its own (name, sequence, quality)"
+    else bad "--reads trimmed differs from Trimmomatic's paired output"; fi
+    readreplay apply -q --reads dehosted -1 xd1.fq -2 xd2.fq x.rrm "$R1" "$R2"
+    norm xd1.fq | cut -f1 | sort > xd_names
+    awk '$2=="microbe"{print $1}' truth.tsv | sort > x_microbe
+    cmp -s xd_names x_microbe && ok "--reads dehosted keeps exactly the non-host pairs (ground truth)" \
+        || bad "--reads dehosted: $(comm -3 xd_names x_microbe | wc -l) pairs differ from the ground truth"
+    if cmp -s <(norm xd1.fq) <(norm x_raw1.fq | awk -F'\t' 'NR==FNR{k[$1]=1; next} ($1 in k)' xd_names -) \
+       && cmp -s <(norm xd2.fq) <(norm x_raw2.fq | awk -F'\t' 'NR==FNR{k[$1]=1; next} ($1 in k)' xd_names -); then
+        ok "--reads dehosted reads are the raw reads at full length"
+    else bad "--reads dehosted reads differ from the raw reads"; fi
+    grep -q '"pairs_qc_failed_host": [1-9]' x.json && ok "host reads among the qc-failed pairs were found" \
+        || bad "no host reads found among the qc-failed pairs"
+    expect_ok "verify checks all three sets" bash -c "readreplay verify --stats xv.json x.rrm '$R1' '$R2' && grep -q '\"clean\", \"trimmed\", \"dehosted\"' xv.json"
+    expect_fail "--reads dehosted needs an extended mask" "without --extended" readreplay apply -q --reads dehosted -o /dev/null s.rrm "$R1" "$R2"
+    expect_fail "--no-trim with --reads trimmed is refused" "no-trim" readreplay apply -q --no-trim --reads trimmed -o /dev/null x.rrm "$R1" "$R2"
+    # a base changed in a read that only the dehosted set contains (qc-failed, not host)
+    readreplay apply -q --reads qc-failed --names plain -1 xq1.fq -2 xq2.fq x.rrm "$R1" "$R2"
+    victim=$(norm xq1.fq | cut -f1 | sort | comm -12 - x_microbe | head -1)
+    awk -v v="@$victim" 'f{ $0 = (substr($0,1,1)=="A" ? "C" : "A") substr($0,2); f=0 } index($0, v" ")==1 {f=1} {print}' x_raw1.fq > x_mod1.fq
+    expect_ok "a change in a qc-failed read does not affect the clean set" readreplay apply -q --no-size-check -o /dev/null x.rrm x_mod1.fq x_raw2.fq
+    expect_fail "...but verify detects it through the dehosted checksum" "dehosted" readreplay verify -q --no-size-check x.rrm x_mod1.fq x_raw2.fq
+    # add-host by hand, and its failure cases
+    readreplay-clean -1 "$R1" -2 "$R2" -x host -o x0.rrm -t 2 > /dev/null 2>&1   # plain mask, for a negative test
+    expect_fail "add-host refuses a mask without --extended" "without --extended" readreplay add-host -o /dev/null x0.rrm "$R1" "$R2" /dev/null
+    expect_fail "add-host refuses a mask that already has host data" "already" readreplay add-host -o /dev/null x.rrm "$R1" "$R2" /dev/null
+    # wrong SAM for add-host: the clean pairs instead of the qc-failed ones
+    readreplay apply -q --names kneaddata -o x_wrong.fq x0.rrm "$R1" "$R2"
+    bowtie2 -p 2 --reorder --no-hd --very-sensitive-local -x host -U x_wrong.fq > x_wrong.sam 2> /dev/null
+    # an extended mask without host screening, made by hand from Trimmomatic's own output
+    readreplay apply -q --names kneaddata -o x_tr.fq - xt_ref1.fq xt_ref2.fq
+    bowtie2 -p 2 --reorder --no-hd --very-sensitive-local -x host -U x_tr.fq 2> /dev/null | readreplay from-sam --extended -q -o xs.rrm "$R1" "$R2"
+    expect_fail "--reads dehosted before add-host asks for add-host" "add-host" readreplay apply -q --reads dehosted -o /dev/null xs.rrm "$R1" "$R2"
+    expect_ok "--reads trimmed works before add-host" readreplay apply -q --reads trimmed -o /dev/null xs.rrm "$R1" "$R2"
+    expect_fail "add-host rejects a SAM of other pairs" "does not match|full-length" readreplay add-host -o /dev/null xs.rrm "$R1" "$R2" x_wrong.sam
+    head -n 100 x_wrong.sam > x_short.sam
+    expect_fail "add-host rejects a truncated SAM" "does not match|ends early|full-length" readreplay add-host -o /dev/null xs.rrm "$R1" "$R2" x_short.sam
+    readreplay apply -q --reads qc-failed --names kneaddata -o xs_fail.fq xs.rrm "$R1" "$R2"
+    bowtie2 -p 2 --reorder --no-hd --very-sensitive-local -x host -U xs_fail.fq 2> /dev/null > xs_fail.sam
+    expect_ok "add-host by hand" readreplay add-host -q -o xs2.rrm xs.rrm "$R1" "$R2" xs_fail.sam
+    readreplay apply -q --reads dehosted -1 xs_d1.fq -2 xs_d2.fq xs2.rrm "$R1" "$R2"
+    same "add-host by hand == readreplay-clean --extended (dehosted R1)" xs_d1.fq xd1.fq
+    # 5' trims of host pairs (HEADCROP)
+    expect_ok "readreplay-clean --extended with HEADCROP" readreplay-clean -1 "$R1" -2 "$R2" -x host -o xh.rrm -t 2 --extended \
+        --trimmomatic-options "HEADCROP:7 SLIDINGWINDOW:4:20 MINLEN:50"
+    trimmo PE -threads 2 -phred33 x_raw1.fq x_raw2.fq xh_ref1.fq /dev/null xh_ref2.fq /dev/null HEADCROP:7 SLIDINGWINDOW:4:20 MINLEN:50 > /dev/null 2>&1
+    readreplay apply -q --reads trimmed -1 xh1.fq -2 xh2.fq xh.rrm "$R1" "$R2"
+    if cmp -s <(norm xh1.fq) <(norm xh_ref1.fq) && cmp -s <(norm xh2.fq) <(norm xh_ref2.fq); then
+        ok "--reads trimmed with 5' trims == Trimmomatic"
+    else bad "--reads trimmed with 5' trims differs from Trimmomatic"; fi
+    if [ -x "${RR_OLD:-}" ]; then
+        "$RR_OLD" apply -q -1 xo1.fq -2 xo2.fq x.rrm "$R1" "$R2" && cmp -s xo1.fq a1.fq && cmp -s xo2.fq a2.fq \
+            && ok "an older readreplay ($("$RR_OLD" version | awk '{print $2}')) reads an extended mask: same clean reads" \
+            || bad "older readreplay cannot read an extended mask"
+    else skip "RR_OLD not set: compatibility with an older readreplay"; fi
     # ---------- KneadData equivalence ----------
     if command -v kneaddata >/dev/null; then
         IFS=';' read -r -a K1 <<< "$R1"; IFS=';' read -r -a K2 <<< "$R2"
