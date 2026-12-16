@@ -25,10 +25,10 @@ optional:
   --emit FILE          also write cleaned pairs, interleaved ('-' = stdout)
   --emit1 F --emit2 F  also write cleaned pairs to two files or named pipes
   --names STYLE        read names of emitted pairs: kneaddata (default), plain, core
-  --extended           also record what is needed to rebuild two more read sets later:
-                       'dehosted' (host removed, not trimmed) and 'trimmed' (trimmed, host kept).
-                       Pairs removed by the trimmer are screened for host reads in a second, short
-                       bowtie2 pass at full length. Makes the mask somewhat larger.
+  --dehosted           also record which removed pairs are host, so that 'readreplay apply --reads
+                       dehosted' can later write every non-host pair untrimmed. Pairs removed by the
+                       trimmer are screened for host reads in a second, short bowtie2 pass at full
+                       length. Adds well under 1 % to the mask for stool with little host DNA.
   --sequencer-source S adapter set as in KneadData: NexteraPE (default), TruSeq2, TruSeq3, none
   --adapters FILE      adapter FASTA (default: from the Trimmomatic installation)
   --trimmomatic-options "..."  replace the KneadData default trimming steps entirely
@@ -63,7 +63,7 @@ while [ $# -gt 0 ]; do
         --emit1) EMIT1=$2; shift 2 ;;
         --emit2) EMIT2=$2; shift 2 ;;
         --names) NAMES=$2; shift 2 ;;
-        --extended) EXT=1; shift ;;
+        --dehosted) EXT=1; shift ;;
         --sequencer-source) SRC=$2; shift 2 ;;
         --adapters) ADAPTERS=$2; shift 2 ;;
         --trimmomatic-options) TRIM_OPTS=$2; shift 2 ;;
@@ -173,7 +173,7 @@ cat > "$W/meta.json" <<EOF
               "adapter_file": $(js "$(basename -- "${ADAPTERS:-none}")"), "adapter_md5": $(js "$ADAPTER_MD5"), "phred": 33},
  "host_removal": {"tool": "bowtie2", "version": $(js "$BT2_VERSION"), "options": $(js "$BT2_OPTS --phred33"),
                   "index": $(js "$(basename -- "$IDX")"), "index_first_file_bytes": $IDXSIZE, "pair_mode": "strict"}$(
- [ "$EXT" -eq 1 ] && printf ',\n "extended": {"qc_failed_pairs": "screened at full length with the same bowtie2 options and index; a pair is host if either mate aligned"}')}
+ [ "$EXT" -eq 1 ] && printf ',\n "dehosted": {"pairs_removed_by_trimming": "screened at full length with the same bowtie2 options and index; a pair is host if either mate aligned"}')}
 EOF
 
 # ---------------- streaming run ----------------
@@ -218,7 +218,7 @@ wait_steps() {
 STAGE=$OUT
 [ "$EXT" -eq 1 ] && STAGE=$W/stage1.rrm
 EXT_ARGS=()
-[ "$EXT" -eq 1 ] && EXT_ARGS=(--extended)
+[ "$EXT" -eq 1 ] && EXT_ARGS=(--dehosted)
 # 1. raw pairs with KneadData-style names (<name>#0/1, #0/2)
 start_step raw-reader readreplay apply -q --names kneaddata --no-size-check -1 "$W/raw1" -2 "$W/raw2" - "$R1" "$R2"
 # 2. Trimmomatic; unpaired survivors are not part of KneadData's paired output
@@ -249,16 +249,16 @@ read -r J_RAW J_SAM <<< "$(python3 -c 'import json,sys; d=json.load(open(sys.arg
 [ "${T_BOTH:-x}" = "$J_SAM" ] || { rm -f -- "$OUT"; die "Trimmomatic kept ${T_BOTH:-?} pairs, the SAM had $J_SAM"; }
 [ "${NB2:-x}" = "$((2 * J_SAM))" ] || { rm -f -- "$OUT"; die "bowtie2 aligned ${NB2:-?} reads, expected $((2 * J_SAM))"; }
 
-# ---------------- extended: screen the pairs removed by the trimmer ----------------
+# ---------------- --dehosted: screen the pairs removed by the trimmer ----------------
 if [ "$EXT" -eq 1 ]; then
     NFAIL=$((J_RAW - J_SAM))
-    BLOG2=$LOGDIR/$BASE.bowtie2_qcfailed.log
+    BLOG2=$LOGDIR/$BASE.bowtie2_unscreened.log
     S2JSON=$W/stats_addhost.json
     log "screening $NFAIL pairs removed by trimming (full length) against $(basename -- "$IDX")"
     if [ "$NFAIL" -gt 0 ]; then
         mkfifo "$W/fail" "$W/sam2"
-        start_step qcfailed-reader readreplay apply -q --reads qc-failed --names kneaddata -o "$W/fail" "$STAGE" "$R1" "$R2"
-        start_step bowtie2-qcfailed bash -c 'o=$0 e=$1; shift; exec "$@" > "$o" 2> "$e"' "$W/sam2" "$BLOG2" bowtie2 -p "$THREADS" \
+        start_step unscreened-reader readreplay apply -q --reads unscreened --names kneaddata -o "$W/fail" "$STAGE" "$R1" "$R2"
+        start_step bowtie2-unscreened bash -c 'o=$0 e=$1; shift; exec "$@" > "$o" 2> "$e"' "$W/sam2" "$BLOG2" bowtie2 -p "$THREADS" \
             --reorder --no-hd "${BT2_ARGS[@]}" --phred33 -x "$IDX" -U "$W/fail"
         start_step add-host readreplay add-host -o "$OUT" --stats "$S2JSON" "$STAGE" "$R1" "$R2" "$W/sam2"
     else
@@ -271,9 +271,9 @@ if [ "$EXT" -eq 1 ]; then
     fi
     if [ "$NFAIL" -gt 0 ]; then
         NB3=$(awk '/reads; of these:/{print $1; exit}' "$BLOG2")
-        [ "${NB3:-x}" = "$((2 * NFAIL))" ] || { rm -f -- "$OUT"; die "bowtie2 screened ${NB3:-?} reads of qc-failed pairs, expected $((2 * NFAIL))"; }
+        [ "${NB3:-x}" = "$((2 * NFAIL))" ] || { rm -f -- "$OUT"; die "bowtie2 screened ${NB3:-?} reads of unscreened pairs, expected $((2 * NFAIL))"; }
     fi
-    readreplay info "$OUT" > /dev/null || { rm -f -- "$OUT"; die "the extended mask does not read back"; }
+    readreplay info "$OUT" > /dev/null || { rm -f -- "$OUT"; die "the mask does not read back"; }
     # one JSON object: the first-run statistics plus the screening result
     sed -e 's/}[[:space:]]*$//' "$SJSON" | tr -d '\n' > "$W/stats_merged.json"
     printf ', "add_host": %s}\n' "$(tr -d '\n' < "$S2JSON")" >> "$W/stats_merged.json"

@@ -55,21 +55,15 @@ int cmd_info(int argc, char **argv) {
             (unsigned long long)M.stored[SEC_TRIM5_R2], (unsigned long long)M.stored[SEC_RAWFILES],
             (unsigned long long)M.stored[SEC_META]);
     /* read sets this mask can rebuild */
-    fprintf(f, ", \"read_sets\": [\"clean\"%s%s]", M.sum_trimmed.present ? ", \"trimmed\"" : "",
-            M.sum_dehosted.present ? ", \"dehosted\"" : "");
-    if (M.qc) {
-        fprintf(f, ", \"extended\": {\"pairs_after_trimming\": %llu, \"pairs_qc_failed\": %llu, "
-                   "\"pairs_host_after_trimming\": %llu, \"host_screened_qc_failed\": %s",
-                (unsigned long long)M.n_qc, (unsigned long long)(M.n_raw - M.n_qc), (unsigned long long)M.n_xtra,
-                M.host ? "true" : "false");
-        if (M.host) fprintf(f, ", \"pairs_host_total\": %llu, \"pairs_dehosted\": %llu", (unsigned long long)M.n_host,
-                            (unsigned long long)(M.n_raw - M.n_host));
-        fprintf(f, ", \"section_bytes\": {\"qc\": %llu, \"host\": %llu, \"xtrim3_r1\": %llu, \"xtrim3_r2\": %llu, "
-                   "\"xtrim5_r1\": %llu, \"xtrim5_r2\": %llu, \"sums\": %llu}}",
-                (unsigned long long)M.stored[sec_slot(SEC_QC)], (unsigned long long)M.stored[sec_slot(SEC_HOST)],
-                (unsigned long long)M.stored[sec_slot(SEC_XTRIM3_R1)], (unsigned long long)M.stored[sec_slot(SEC_XTRIM3_R2)],
-                (unsigned long long)M.stored[sec_slot(SEC_XTRIM5_R1)], (unsigned long long)M.stored[sec_slot(SEC_XTRIM5_R2)],
-                (unsigned long long)(M.stored[sec_slot(SEC_SUM_TRIMMED)] + M.stored[sec_slot(SEC_SUM_DEHOSTED)]));
+    fprintf(f, ", \"read_sets\": [\"clean\"%s]", M.sum_dehosted.present ? ", \"dehosted\"" : "");
+    if (M.host) {
+        fprintf(f, ", \"dehosted\": {\"pairs_host\": %llu, \"pairs_unscreened\": %llu, \"pairs_dehosted\": ",
+                (unsigned long long)M.n_host, (unsigned long long)M.n_unscreened);
+        if (M.unscreened) fputs("null", f);   /* not known until add-host has screened them */
+        else fprintf(f, "%llu", (unsigned long long)(M.n_raw - M.n_host));
+        fprintf(f, ", \"section_bytes\": {\"host\": %llu, \"unscreened\": %llu, \"sum_dehosted\": %llu}}",
+                (unsigned long long)M.stored[sec_slot(SEC_HOST)], (unsigned long long)M.stored[sec_slot(SEC_UNSCREENED)],
+                (unsigned long long)M.stored[sec_slot(SEC_SUM_DEHOSTED)]);
     }
     for (int m = 0; m < 2; m++) {
         uint64_t n3 = 0, n5 = 0;

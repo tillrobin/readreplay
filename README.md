@@ -102,38 +102,35 @@ readreplay verify sample.rrm R1.fastq.gz R2.fastq.gz   # checksums + MD5 of the 
 The cleaned files may be in any order, and reads may have been trimmed at either end. After
 `verify` succeeds, the cleaned FASTQ files are no longer needed.
 
-### 4. Other read sets: host removed but untrimmed, or trimmed with host
+### 4. Host removed, but not trimmed
 
-A standard mask rebuilds one set of reads: trimmed and host removed. With `--extended`, the
-first run also records what is needed for two more:
-
-| `--reads` | Trimmed | Host removed | Contains | Typical use |
-|---|---|---|---|---|
-| `clean` (default) | yes | yes | pairs that passed trimming and host removal | profiling (MetaPhlAn, HUMAnN) |
-| `dehosted` | no | yes | every raw pair not classed as host, at full length | archive submission (ENA/SRA) without human reads, assembly with your own trimming |
-| `trimmed` | yes | no | every pair that passed trimming, host reads included | host read analyses, host removal against another reference |
+Some uses need the reads without host reads but untrimmed: submission to ENA or SRA, or your
+own trimming before an assembly. Two ways to get them:
 
 ```bash
-readreplay-clean -1 R1.fastq.gz -2 R2.fastq.gz -x host_index -o sample.rrm -t 8 --extended
+# the clean pairs at full length; no extra cost
+readreplay apply --no-trim sample.rrm R1.fastq.gz R2.fastq.gz | ...
 
+# every raw pair not classed as host, at full length; needs --dehosted in the first run
+readreplay-clean -1 R1.fastq.gz -2 R2.fastq.gz -x host_index -o sample.rrm -t 8 --dehosted
 readreplay apply --reads dehosted -1 sample_dehosted_R1.fastq -2 sample_dehosted_R2.fastq \
     sample.rrm R1.fastq.gz R2.fastq.gz
-readreplay apply --reads trimmed sample.rrm R1.fastq.gz R2.fastq.gz | ...
 ```
 
-In a KneadData-style run, pairs that fail trimming are never aligned to the host. For the
-`dehosted` set they must be, because they would otherwise be passed on unchecked. With
-`--extended`, `readreplay-clean` therefore aligns these pairs at full length in a second, short
-bowtie2 pass with the same options and index. As for the trimmed reads, a pair counts as host if
-either mate aligns. Each set has its own checksums in the mask, and `readreplay verify` checks
-all recorded sets in one pass.
+`--no-trim` leaves out the pairs that the trimmer removed; often that does not matter, because a
+similar trimming would remove them again. `--reads dehosted` includes them. In a KneadData-style
+run these pairs are never aligned to the host, so with `--dehosted`, `readreplay-clean` aligns
+them at full length in a second, short bowtie2 pass with the same options and index. As for the
+trimmed reads, a pair counts as host if either mate aligns.
 
-`--extended` makes the mask larger: it stores which pairs passed trimming, which pairs are
-host, and the trims of the host pairs. The clean set and its checksums are unchanged, and
-readreplay 0.1.x reads extended masks as ordinary masks. Masks made with `derive` cannot
-offer the extra sets, because the stored cleaned reads do not show which pairs were removed by
-trimming and which as host. `--no-trim` still gives the clean pairs at full length, which
-differs from `dehosted`: it leaves out the pairs that failed trimming.
+`--dehosted` stores one bit per pair that is not kept (host or not) and the checksums of the
+dehosted set. In the 24 public runs this would add 0.01 to 0.8 % to the mask for human stool,
+3.5 to 11 % for mouse stool and 9 to 14 % for the two runs with most host DNA (estimated from
+the runs' trimming and host counts; not yet measured). Both ways are checked: `--no-trim`
+against the checksums of the clean set, `--reads dehosted` against its own, and
+`readreplay verify` checks both sets. readreplay 0.1.x reads such masks as ordinary masks.
+Masks made with `derive` cannot offer the dehosted set, because the stored cleaned reads do not
+show which removed pairs were host.
 
 ### Inspect a mask
 
@@ -146,11 +143,11 @@ readreplay info sample.rrm      # JSON: counts, sizes, raw files, provenance
 | Command | Purpose |
 |---|---|
 | `readreplay-clean` | KneadData-compatible trimming and host removal, writes a mask, optionally emits reads |
-| `readreplay apply` | rebuild cleaned pairs from mask and raw reads (interleaved, or `-1/-2`); `--reads` selects another recorded set |
-| `readreplay verify` | `apply` without output for every recorded set, plus MD5 check of the raw files |
+| `readreplay apply` | rebuild cleaned pairs from mask and raw reads (interleaved, or `-1/-2`); `--reads dehosted` for host-free untrimmed pairs |
+| `readreplay verify` | `apply` without output (clean and, if recorded, dehosted set), plus MD5 check of the raw files |
 | `readreplay derive` | mask from raw reads and existing cleaned reads |
 | `readreplay from-sam` | mask from a bowtie2 SAM of trimmed reads (used by `readreplay-clean`) |
-| `readreplay add-host` | adds the host status of the pairs removed by trimming to an extended mask (used by `readreplay-clean --extended`) |
+| `readreplay add-host` | screens the pairs removed by trimming for host reads (second pass of `readreplay-clean --dehosted`) |
 | `readreplay info` | describe a mask |
 | `readreplay-bench` | measure readreplay on your own server and samples (see below) |
 
@@ -193,8 +190,8 @@ nextflow run tillrobin/readreplay -profile docker \
 same `sample`. Masks go to `results/masks/`, logs and statistics to `results/logs/`, and an
 overview to `results/readreplay_summary.tsv`. Every mask is verified against the raw reads after
 it has been written (`--verify false` to skip). With `--mode derive` and the extra columns
-`clean_1,clean_2`, masks are made from existing cleaned reads instead. `--extended` records the
-additional read sets `dehosted` and `trimmed` (mode clean only; see Quick start, step 4).
+`clean_1,clean_2`, masks are made from existing cleaned reads instead. `--dehosted` records the
+dehosted read set as well (mode clean only; see Quick start, step 4).
 
 The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic.
 To build it yourself: `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.2.0 .`

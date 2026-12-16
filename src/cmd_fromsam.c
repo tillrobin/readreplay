@@ -104,16 +104,16 @@ int cmd_from_sam(int argc, char **argv) {
         { "output", required_argument, 0, 'o' }, { "emit", required_argument, 0, 'e' },
         { "names", required_argument, 0, 'N' },  { "meta", required_argument, 0, 'm' },
         { "no-md5", no_argument, 0, 'M' },       { "stats", required_argument, 0, 's' },
-        { "quiet", no_argument, 0, 'q' },        { "extended", no_argument, 0, 'X' },
+        { "quiet", no_argument, 0, 'q' },        { "dehosted", no_argument, 0, 'X' },
         { "help", no_argument, 0, 'h' },         { 0, 0, 0, 0 } };
     const char *usage =
         "usage: readreplay from-sam -o MASK [--emit OUT | -1 OUT1 -2 OUT2] [--names STYLE]\n"
-        "                           [--meta JSON] [--no-md5] [--extended] [--stats FILE] [-q] RAW1 RAW2 [SAM]\n"
+        "                           [--meta JSON] [--no-md5] [--dehosted] [--stats FILE] [-q] RAW1 RAW2 [SAM]\n"
         "  SAM (default stdin): single-end alignment of the interleaved trimmed pairs, made with --reorder.\n"
-        "  --extended  also record which pairs survived trimming and the trims of host pairs, so that the\n"
-        "              'trimmed' read set (trimmed, host kept) can be rebuilt; see also 'readreplay add-host'.";
+        "  --dehosted  also record which removed pairs are host, for the 'dehosted' read set; pairs removed\n"
+        "              by the trimmer are marked unscreened until 'readreplay add-host' has screened them.";
     const char *out = NULL, *emit = NULL, *e1 = NULL, *e2 = NULL, *meta = NULL, *stats = NULL;
-    int names = NAMES_KNEADDATA, want_md5 = 1, quiet = 0, ext = 0, c;
+    int names = NAMES_KNEADDATA, want_md5 = 1, quiet = 0, dh = 0, c;
     while ((c = getopt_long(argc, argv, "o:1:2:qh", lo, NULL)) != -1) {
         switch (c) {
             case 'o': out = optarg; break;
@@ -125,7 +125,7 @@ int cmd_from_sam(int argc, char **argv) {
             case 'M': want_md5 = 0; break;
             case 's': stats = optarg; break;
             case 'q': quiet = 1; break;
-            case 'X': ext = 1; break;
+            case 'X': dh = 1; break;
             case 'h': puts(usage); return 0;
             default: die("%s", usage);
         }
@@ -145,7 +145,7 @@ int cmd_from_sam(int argc, char **argv) {
     writer_open(&W, emit, e1, e2, names, emit || e1);
     mbuild_t B;
     mb_init(&B);
-    if (ext) mb_extended(&B);
+    if (dh) mb_dehosted(&B);
     pairs_t P;
     pairs_open(&P, argv[optind], argv[optind + 1], want_md5);
 
@@ -167,9 +167,9 @@ int cmd_from_sam(int argc, char **argv) {
             mb_drop(&B);
         }
         int keep = (s[0].flag & 4) && (s[1].flag & 4);
-        if (!keep) host_pairs++;
-        if (!keep && !ext) {
-            mb_drop(&B);
+        if (!keep) {
+            host_pairs++;
+            mb_host(&B);
             continue;
         }
         uint32_t off[2], len[2];
@@ -181,10 +181,6 @@ int cmd_from_sam(int argc, char **argv) {
             off[m] = (uint32_t)o;
             len[m] = (uint32_t)s[m].len;
         }
-        if (!keep) {
-            mb_host(&B, bb[0], rr[0], off[0], len[0], bb[1], rr[1], off[1], len[1]);
-            continue;
-        }
         mb_keep(&B, bb[0], rr[0], off[0], len[0], bb[1], rr[1], off[1], len[1]);
         writer_pair(&W, bb[0], rr[0], off[0], len[0], bb[1], rr[1], off[1], len[1]);
     }
@@ -195,7 +191,7 @@ int cmd_from_sam(int argc, char **argv) {
     free(line[0]);
     free(line[1]);
 
-    if (ext && (B.n_qc != sam_pairs || B.n_xtra != host_pairs)) die("internal: extended counts differ from the SAM");
+    if (dh && (B.n_host != host_pairs || B.n_unscreened != B.n_raw - sam_pairs)) die("internal: dehosted counts differ from the SAM");
     char *raw = rawfiles_tsv(&P, want_md5);
     uint64_t bytes = mb_write(&B, out, raw, metatxt);
     FILE *sf = stats ? fopen(stats, "w") : quiet ? NULL : stderr;
@@ -203,11 +199,11 @@ int cmd_from_sam(int argc, char **argv) {
     if (sf) {
         fprintf(sf, "{\"command\": \"from-sam\", \"pairs_raw\": %llu, \"pairs_after_trimming\": %llu, "
                     "\"pairs_host\": %llu, \"pairs_kept\": %llu, \"trimmed_r1\": %llu, \"trimmed_r2\": %llu, "
-                    "\"five_prime_trimming\": %s, \"bases_kept\": %llu, \"extended\": %s, \"mask_bytes\": %llu}\n",
+                    "\"five_prime_trimming\": %s, \"bases_kept\": %llu, \"dehosted\": %s, \"mask_bytes\": %llu}\n",
                 (unsigned long long)B.n_raw, (unsigned long long)sam_pairs, (unsigned long long)host_pairs,
                 (unsigned long long)B.n_kept, (unsigned long long)B.n_trimmed[0], (unsigned long long)B.n_trimmed[1],
-                B.any5[0] || B.any5[1] || B.anyx5[0] || B.anyx5[1] ? "true" : "false",
-                (unsigned long long)(B.bases[0] + B.bases[1]), ext ? "true" : "false", (unsigned long long)bytes);
+                B.any5[0] || B.any5[1] ? "true" : "false",
+                (unsigned long long)(B.bases[0] + B.bases[1]), dh ? "true" : "false", (unsigned long long)bytes);
         if (sf != stderr && fclose(sf)) die("cannot write %s", stats);
     }
     mb_free(&B);

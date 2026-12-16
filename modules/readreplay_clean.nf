@@ -18,7 +18,7 @@ process READREPLAY_CLEAN {
     def r1s = (r1 instanceof List ? r1 : [r1]).join(';')
     def r2s = (r2 instanceof List ? r2 : [r2]).join(';')
     def trim = params.trimmomatic_options ? "--trimmomatic-options '${params.trimmomatic_options}'" : ''
-    def ext = params.extended ? '--extended' : ''
+    def ext = params.dehosted ? '--dehosted' : ''
     """
     readreplay-clean -1 '${r1s}' -2 '${r2s}' -x '${index_name}' -o '${meta.id}.rrm' -t ${task.cpus} \\
         --sequencer-source ${params.sequencer_source} ${trim} ${ext} \\

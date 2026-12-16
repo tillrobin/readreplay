@@ -98,25 +98,20 @@ static void md5_check(const mask_t *M, pairs_t *P) {
 }
 
 /* Read sets that a mask can rebuild (see docs/format.md, "Read sets"). */
-enum { SET_CLEAN = 0, SET_TRIMMED = 1, SET_DEHOSTED = 2, SET_QCFAILED = 3, NSETS = 4 };
-static const char *SET_NAME[NSETS] = { "clean", "trimmed", "dehosted", "qc-failed" };
+enum { SET_CLEAN = 0, SET_DEHOSTED = 1, SET_UNSCREENED = 2, NSETS = 3 };
+static const char *SET_NAME[NSETS] = { "clean", "dehosted", "unscreened" };
 
 static int parse_set(const char *s) {
     for (int i = 0; i < NSETS; i++) if (!strcmp(s, SET_NAME[i])) return i;
-    die("--reads must be clean, dehosted, trimmed or qc-failed (got '%s')", s);
+    die("--reads must be clean or dehosted (got '%s')", s);
 }
 
-/* Which mask sections a set needs; dies with a clear message if they are missing. */
 static void require_set(const mask_t *M, int set, const char *mpath) {
-    if (set == SET_TRIMMED && !(M->qc && M->sum_trimmed.present))
-        die("%s cannot rebuild the 'trimmed' set: it was made without --extended "
-            "(it records only the pairs that passed both trimming and host removal)", mpath);
-    if (set == SET_QCFAILED && !M->qc)
-        die("%s cannot list the pairs removed by trimming: it was made without --extended", mpath);
     if (set == SET_DEHOSTED && !(M->host && M->sum_dehosted.present))
-        die(M->qc ? "%s cannot rebuild the 'dehosted' set yet: the pairs removed by trimming were not screened "
-                    "for host reads (run 'readreplay add-host', or readreplay-clean --extended)"
-                  : "%s cannot rebuild the 'dehosted' set: it was made without --extended", mpath);
+        die(M->unscreened ? "%s cannot rebuild the 'dehosted' set yet: the pairs removed by trimming were not screened "
+                            "for host reads (run 'readreplay add-host', or readreplay-clean --dehosted)"
+                          : "%s cannot rebuild the 'dehosted' set: it was made without --dehosted", mpath);
+    if (set == SET_UNSCREENED && !M->unscreened) die("%s has no unscreened pairs (made without --dehosted, or screened already)", mpath);
 }
 
 static int run(int argc, char **argv, int verify) {
@@ -129,15 +124,13 @@ static int run(int argc, char **argv, int verify) {
     int names = NAMES_KNEADDATA, trim = 1, sizechk = 1, want_md5 = verify, quiet = 0, set = SET_CLEAN, c;
     const char *usage = verify
         ? "usage: readreplay verify [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
-          "  checks every read set the mask records (clean, and trimmed/dehosted if present) in one pass."
-        : "usage: readreplay apply [-o OUT | -1 OUT1 -2 OUT2] [--reads SET] [--names kneaddata|plain|core]\n"
-          "                        [--no-trim] [--md5] [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
-          "  --reads SET  clean     trimmed and host removed (default)\n"
-          "               dehosted  host removed, not trimmed: every raw pair not classed as host, at full length\n"
-          "               trimmed   trimmed, host not removed: every pair that survived trimming (contains host reads)\n"
-          "               qc-failed pairs removed by the trimmer, at full length (used for host screening)\n"
-          "               trimmed, dehosted and qc-failed need a mask made with --extended.\n"
-          "  --no-trim    the clean pairs at full length (no checksum check); for all non-host pairs use --reads dehosted\n"
+          "  checks the clean set and, if recorded, the dehosted set in one pass."
+        : "usage: readreplay apply [-o OUT | -1 OUT1 -2 OUT2] [--reads clean|dehosted] [--no-trim]\n"
+          "                        [--names kneaddata|plain|core] [--md5] [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
+          "  --reads clean     trimmed and host removed (default)\n"
+          "  --reads dehosted  host removed, not trimmed: every raw pair not classed as host, at full length,\n"
+          "                    including pairs the trimmer removed (needs a mask made with --dehosted)\n"
+          "  --no-trim         the clean pairs at full length (without the pairs the trimmer removed)\n"
           "  MASK '-' passes all pairs unchanged (renaming/interleaving only).";
     while ((c = getopt_long(argc, argv, verify ? "qh" : "o:1:2:qh", lo, NULL)) != -1) {
         switch (c) {
@@ -161,7 +154,7 @@ static int run(int argc, char **argv, int verify) {
     if (argc - optind != 3) die("%s", usage);
     if (o0 && o1) die("-o and -1/-2 are mutually exclusive");
     if (!!o1 != !!o2) die("-1 and -2 must be given together");
-    if (!trim && set != SET_CLEAN) die("--no-trim only applies to --reads clean (dehosted and qc-failed are untrimmed already)");
+    if (!trim && set != SET_CLEAN) die("--no-trim only applies to --reads clean (the dehosted set is untrimmed already)");
     const char *mpath = argv[optind], *spec1 = argv[optind + 1], *spec2 = argv[optind + 2];
     if (!strcmp(spec1, spec2)) die("R1 and R2 are the same file");
 
@@ -178,22 +171,11 @@ static int run(int argc, char **argv, int verify) {
         require_set(&M, set, mpath);
         if (sizechk) size_check(&M, spec1, spec2);
     }
-    if (set == SET_TRIMMED && !verify && !quiet)
-        note("note: the 'trimmed' set still contains the reads classed as host");
 
-    /* sets whose checksums are computed: the one written (apply) or all recorded (verify) */
-    int want[NSETS] = { 0, 0, 0, 0 };
-    if (!all) {
-        if (verify) {
-            want[SET_CLEAN] = 1;
-            want[SET_TRIMMED] = M.sum_trimmed.present;
-            want[SET_DEHOSTED] = M.sum_dehosted.present;
-        } else {
-            want[set] = 1;
-        }
-    }
-    rrsum_t acc[NSETS];
-    memset(acc, 0, sizeof acc);
+    /* checksums computed: the clean set always (trimmed coordinates, also with --no-trim, as a check
+     * that the raw files match), the dehosted set when written or verified */
+    int want_dh = !all && (verify ? M.sum_dehosted.present : set == SET_DEHOSTED);
+    rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
 
     writer_t W;
     writer_open(&W, o0, o1, o2, names, !verify);
@@ -201,7 +183,7 @@ static int run(int argc, char **argv, int verify) {
     pairs_open(&P, spec1, spec2, want_md5);
     const block_t *b1, *b2;
     const rec_t *r1, *r2;
-    uint64_t k = 0, x = 0, nout = 0, bases_in = 0, bases[2] = { 0, 0 };
+    uint64_t k = 0, j = 0, nout = 0, bases_in = 0, bases[2] = { 0, 0 };
     while (pairs_next(&P, &b1, &r1, &b2, &r2)) {
         uint64_t i = P.n - 1;
         bases_in += r1->sl + r2->sl;
@@ -215,45 +197,39 @@ static int run(int argc, char **argv, int verify) {
         if (i >= M.n_raw) die("raw input has more pairs than the mask records (%llu); wrong files?", (unsigned long long)M.n_raw);
         const block_t *bb[2] = { b1, b2 };
         const rec_t *rr[2] = { r1, r2 };
-        int kept = bit_get(M.keep, i), qc = M.qc ? bit_get(M.qc, i) : kept, host = M.host ? bit_get(M.host, i) : 0;
-        /* trimmed coordinates of this pair, if it survived trimming */
-        uint32_t to[2] = { 0, 0 }, tl[2] = { r1->sl, r2->sl };
-        if (qc) {
+        int kept = bit_get(M.keep, i), is_host = 0, unscr = 0;
+        if (!kept) {
+            if (M.host) is_host = bit_get(M.host, j);
+            if (M.unscreened) unscr = bit_get(M.unscreened, j);
+            j++;
+        }
+        uint32_t to[2] = { 0, 0 }, tl[2] = { r1->sl, r2->sl };   /* trimmed coordinates of a kept pair */
+        if (kept) {
             for (int m = 0; m < 2; m++) {
-                uint64_t a, z;
-                if (kept) {
-                    a = M.t5[m] ? M.t5[m][k] : 0;
-                    z = M.t3[m] ? M.t3[m][k] : 0;
-                } else {
-                    a = M.xt5[m] ? M.xt5[m][x] : 0;
-                    z = M.xt3[m] ? M.xt3[m][x] : 0;
-                }
+                uint64_t a = M.t5[m] ? M.t5[m][k] : 0, z = M.t3[m] ? M.t3[m][k] : 0;
                 if (a + z > tl[m])
                     die("trim lengths exceed the R%d read length at pair %llu; raw files do not match the mask",
                         m + 1, (unsigned long long)i + 1);
                 to[m] = (uint32_t)a;
                 tl[m] -= (uint32_t)(a + z);
+                rrsum_add(&acc_clean, m, bb[m]->d + rr[m]->s + to[m], bb[m]->d + rr[m]->q + to[m], tl[m]);
             }
+            acc_clean.pairs++;
+            k++;
         }
-        uint32_t fo[2] = { 0, 0 }, fl[2] = { r1->sl, r2->sl };   /* full length */
-        int member[NSETS] = { kept, qc, !host, !qc };
-        for (int t = 0; t < NSETS; t++) {
-            if (!want[t] || !member[t]) continue;
-            int full = t == SET_DEHOSTED || t == SET_QCFAILED || (t == SET_CLEAN && !trim);
-            const uint32_t *o = full ? fo : to, *l = full ? fl : tl;
-            for (int m = 0; m < 2; m++) rrsum_add(&acc[t], m, bb[m]->d + rr[m]->s + o[m], bb[m]->d + rr[m]->q + o[m], l[m]);
-            acc[t].pairs++;
+        if (want_dh && !is_host) {
+            for (int m = 0; m < 2; m++) rrsum_add(&acc_dh, m, bb[m]->d + rr[m]->s, bb[m]->d + rr[m]->q, rr[m]->sl);
+            acc_dh.pairs++;
         }
-        if (!verify && member[set]) {
-            int full = set == SET_DEHOSTED || set == SET_QCFAILED || (set == SET_CLEAN && !trim);
-            const uint32_t *o = full ? fo : to, *l = full ? fl : tl;
-            writer_pair(&W, b1, r1, o[0], l[0], b2, r2, o[1], l[1]);
-            bases[0] += l[0];
-            bases[1] += l[1];
-            nout++;
-        }
-        if (kept) k++;
-        else if (qc) x++;
+        if (verify) continue;
+        int member = set == SET_CLEAN ? kept : set == SET_DEHOSTED ? !is_host : unscr;
+        if (!member) continue;
+        int full = set != SET_CLEAN || !trim;
+        uint32_t o[2] = { full ? 0 : to[0], full ? 0 : to[1] }, l[2] = { full ? r1->sl : tl[0], full ? r2->sl : tl[1] };
+        writer_pair(&W, b1, r1, o[0], l[0], b2, r2, o[1], l[1]);
+        bases[0] += l[0];
+        bases[1] += l[1];
+        nout++;
     }
     pairs_close(&P);
     writer_close(&W);
@@ -263,24 +239,20 @@ static int run(int argc, char **argv, int verify) {
         if (P.n != M.n_raw)
             die("raw input has %llu pairs, the mask records %llu; wrong or truncated files?",
                 (unsigned long long)P.n, (unsigned long long)M.n_raw);
-        if (k != M.n_kept || x != M.n_xtra) die("internal: kept %llu, mask says %llu", (unsigned long long)k, (unsigned long long)M.n_kept);
-        rrsum_t ref[NSETS];
-        memset(ref, 0, sizeof ref);
-        ref[SET_CLEAN] = (rrsum_t){ 1, M.n_kept, { M.bases[0], M.bases[1] }, { M.dseq[0], M.dseq[1] }, { M.dqual[0], M.dqual[1] } };
-        ref[SET_TRIMMED] = M.sum_trimmed;
-        ref[SET_DEHOSTED] = M.sum_dehosted;
-        int checked = 0;
-        for (int t = 0; t < NSETS; t++) {
-            if (!want[t] || !ref[t].present || (t == SET_CLEAN && !trim)) continue;
-            const rrsum_t *a = &acc[t], *r = &ref[t];
+        if (k != M.n_kept || j != M.n_raw - M.n_kept) die("internal: kept %llu, mask says %llu", (unsigned long long)k, (unsigned long long)M.n_kept);
+        if (acc_clean.bases[0] != M.bases[0] || acc_clean.bases[1] != M.bases[1] || acc_clean.dseq[0] != M.dseq[0] ||
+            acc_clean.dseq[1] != M.dseq[1] || acc_clean.dqual[0] != M.dqual[0] || acc_clean.dqual[1] != M.dqual[1])
+            die("output checksum does not match the mask: the raw files differ from those the mask was made from%s",
+                verify ? "" : " (output is invalid)");
+        if (want_dh) {
+            const rrsum_t *a = &acc_dh, *r = &M.sum_dehosted;
             if (a->pairs != r->pairs || a->bases[0] != r->bases[0] || a->bases[1] != r->bases[1] || a->dseq[0] != r->dseq[0] ||
                 a->dseq[1] != r->dseq[1] || a->dqual[0] != r->dqual[0] || a->dqual[1] != r->dqual[1])
-                die("output checksum of the '%s' set does not match the mask: the raw files differ from those the mask "
-                    "was made from%s", SET_NAME[t], verify ? "" : " (output is invalid)");
-            checked++;
+                die("checksum of the 'dehosted' set does not match the mask: the raw files differ from those the mask "
+                    "was made from%s", verify ? "" : " (output is invalid)");
         }
-        if (want[SET_QCFAILED] && acc[SET_QCFAILED].pairs != M.n_raw - M.n_qc) die("internal: qc-failed count");
-        if (checked) checksum = "ok";
+        if (set == SET_UNSCREENED && nout != M.n_unscreened) die("internal: unscreened count");
+        checksum = "ok";
         if (want_md5) md5_check(&M, &P);
     }
     FILE *sf = NULL;
@@ -291,27 +263,18 @@ static int run(int argc, char **argv, int verify) {
         sf = stderr;
     }
     if (sf) {
-        if (verify) {
-            fprintf(sf, "{\"command\": \"verify\", \"pairs_raw\": %llu, \"bases_raw\": %llu, \"sets_checked\": [",
-                    (unsigned long long)P.n, (unsigned long long)bases_in);
-            int first = 1;
-            for (int t = 0; t < NSETS; t++) {
-                if (!want[t]) continue;
-                fprintf(sf, "%s\"%s\"", first ? "" : ", ", SET_NAME[t]);
-                first = 0;
-            }
-            fprintf(sf, "], \"pairs_out\": %llu, \"bases_out\": %llu, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
-                    (unsigned long long)acc[SET_CLEAN].pairs,
-                    (unsigned long long)(acc[SET_CLEAN].bases[0] + acc[SET_CLEAN].bases[1]), checksum,
-                    want_md5 ? "ok" : "not checked");
-        } else {
+        if (verify)
+            fprintf(sf, "{\"command\": \"verify\", \"pairs_raw\": %llu, \"bases_raw\": %llu, \"sets_checked\": [\"clean\"%s], "
+                        "\"pairs_out\": %llu, \"bases_out\": %llu, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
+                    (unsigned long long)P.n, (unsigned long long)bases_in, want_dh ? ", \"dehosted\"" : "",
+                    (unsigned long long)acc_clean.pairs, (unsigned long long)(acc_clean.bases[0] + acc_clean.bases[1]),
+                    checksum, want_md5 ? "ok" : "not checked");
+        else
             fprintf(sf, "{\"command\": \"apply\", \"reads\": \"%s\", \"pairs_raw\": %llu, \"pairs_out\": %llu, \"bases_raw\": %llu, "
                         "\"bases_out\": %llu, \"trimmed\": %s, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
                     all ? "all" : SET_NAME[set], (unsigned long long)P.n, (unsigned long long)nout,
                     (unsigned long long)bases_in, (unsigned long long)(bases[0] + bases[1]),
-                    !all && trim && (set == SET_CLEAN || set == SET_TRIMMED) ? "true" : "false", checksum,
-                    want_md5 ? "ok" : "not checked");
-        }
+                    !all && trim && set == SET_CLEAN ? "true" : "false", checksum, want_md5 ? "ok" : "not checked");
         if (sf != stderr && fclose(sf)) die("cannot write %s", stats);
     }
     if (verify && !quiet) note("OK");

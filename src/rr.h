@@ -121,9 +121,10 @@ enum {
     SEC_KEEP = 1, SEC_TRIM3_R1 = 2, SEC_TRIM3_R2 = 3, SEC_TRIM5_R1 = 4, SEC_TRIM5_R2 = 5,
     SEC_RAWFILES = 16, SEC_META = 17,
     /* optional extensions (bit 15 set: readers that do not know them skip them) */
-    SEC_QC = 0x8001, SEC_HOST = 0x8002,
-    SEC_XTRIM3_R1 = 0x8003, SEC_XTRIM3_R2 = 0x8004, SEC_XTRIM5_R1 = 0x8005, SEC_XTRIM5_R2 = 0x8006,
-    SEC_SUM_TRIMMED = 0x8010, SEC_SUM_DEHOSTED = 0x8011
+    SEC_HOST = 0x8001,         /* one bit per pair that is not kept: 1 = host */
+    SEC_UNSCREENED = 0x8002,   /* one bit per pair that is not kept: 1 = removed by trimming, host status
+                                  not yet known (only between from-sam --dehosted and add-host) */
+    SEC_SUM_DEHOSTED = 0x8010
 };
 /* index into mask_t.stored: ids 0..31 and 0x8000..0x801f */
 static inline int sec_slot(uint32_t id) { return id < 32 ? (int)id : (id >= 0x8000u && id < 0x8020u) ? 32 + (int)(id - 0x8000u) : -1; }
@@ -142,11 +143,10 @@ typedef struct {
     uint8_t *keep; size_t keep_len;          /* bitfield, LSB first */
     uint32_t *t3[2], *t5[2];                 /* per kept pair; NULL = all zero */
     char *rawfiles, *meta;                   /* NUL-terminated text or NULL */
-    /* extensions; NULL / 0 if absent */
-    uint8_t *qc, *host;                      /* bit fields over all raw pairs */
-    uint64_t n_qc, n_host, n_xtra;           /* n_xtra = pairs with qc 1 and keep 0 */
-    uint32_t *xt3[2], *xt5[2];               /* per qc-but-not-kept pair; NULL = all zero */
-    rrsum_t sum_trimmed, sum_dehosted;
+    /* extensions; NULL / 0 if absent. Both bit fields run over the pairs that are not kept, in raw order */
+    uint8_t *host, *unscreened;
+    uint64_t n_host, n_unscreened;
+    rrsum_t sum_dehosted;
     uint64_t file_size;
     uint64_t stored[64];                     /* stored size per section slot (sec_slot), for info */
     uint8_t *file;                           /* whole file; secs[] point into it */
@@ -166,13 +166,10 @@ typedef struct {
     uint8_t cur;
     int any5[2], any3[2];
     uint64_t n_trimmed[2];
-    /* extended mode */
-    int ext;
-    bits_t qc;
-    buf_t xt3[2], xt5[2];
-    int anyx3[2], anyx5[2];
-    uint64_t n_qc, n_xtra;
-    rrsum_t sum_trimmed;
+    /* dehosted mode */
+    int dh;
+    bits_t host, unscreened;                 /* over the pairs that are not kept */
+    uint64_t n_host, n_unscreened;
 } mbuild_t;
 void mb_init(mbuild_t *B);
 void mb_drop(mbuild_t *B);
@@ -181,15 +178,15 @@ void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint3
 /* finalises bit field and writes the file atomically (path.tmp + rename) */
 uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const char *meta);
 void mb_free(mbuild_t *B);
-/* extended builder (from-sam --extended): also record which pairs survived trimming, the trims
- * of pairs removed as host, and the checksums of the "trimmed" read set */
-void mb_extended(mbuild_t *B);
-void mb_host(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
-             const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2);
+/* dehosted mode (from-sam --dehosted): for every pair that is not kept, record whether it was
+ * removed as host (mb_host) or by the trimmer (mb_drop: host status still to be screened) */
+void mb_dehosted(mbuild_t *B);
+void mb_host(mbuild_t *B);
 
-/* Rewrite a mask with all its sections, replacing or adding the given ones (raw, uncompressed). */
+/* Rewrite a mask with all its sections, replacing or adding the given ones (raw, uncompressed)
+ * and leaving out the ids in drop. */
 typedef struct { uint32_t id; const uint8_t *raw; size_t len; } newsec_t;
-uint64_t mask_rewrite(const mask_t *M, const char *path, const newsec_t *add, int nadd);
+uint64_t mask_rewrite(const mask_t *M, const char *path, const newsec_t *add, int nadd, const uint32_t *drop, int ndrop);
 void rrsum_encode(const rrsum_t *S, uint8_t out[RRSUM_BYTES]);
 /* apply.c: compare raw file count and sizes with the mask record */
 void size_check(const mask_t *M, const char *spec1, const char *spec2);

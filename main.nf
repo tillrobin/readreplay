@@ -33,7 +33,7 @@ def helpMessage() {
     --sequencer_source   NexteraPE | TruSeq2 | TruSeq3 | none [${params.sequencer_source}]
     --trimmomatic_options   replace the KneadData default trimming steps
     --bowtie2_options       [${params.bowtie2_options}]
-    --extended     also record the read sets 'dehosted' (untrimmed) and 'trimmed' (host kept); mode clean [${params.extended}]
+    --dehosted     also record the 'dehosted' read set (host removed, untrimmed); mode clean [${params.dehosted}]
     --verify       re-check every mask against the raw reads after writing [${params.verify}]
     """.stripIndent()
 }
@@ -45,7 +45,7 @@ workflow {
     if (params.help) { helpMessage(); exit(0) }
     if (!params.input) { helpMessage(); error "--input is required" }
     if (!(params.mode in ['clean', 'derive'])) error "--mode must be 'clean' or 'derive'"
-    if (params.extended && params.mode != 'clean') error "--extended needs --mode clean (derived masks only know the cleaned reads)"
+    if (params.dehosted && params.mode != 'clean') error "--dehosted needs --mode clean (derived masks only know the cleaned reads)"
 
     def rows = channel.fromPath(params.input, checkIfExists: true)
         .splitCsv(header: true, strip: true)

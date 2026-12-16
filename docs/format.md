@@ -56,40 +56,17 @@ skip them. Any other unknown id is an error.
 
 ### Extension sections (readreplay 0.2 and later)
 
-Written by `from-sam --extended` and `add-host`, they let a mask rebuild two more read sets (see
-*Read sets* below). All are optional; a reader that does not know them still rebuilds the clean set.
+Written by `from-sam --dehosted` and `add-host`, they let a mask rebuild the dehosted read set
+(see *Read sets* below). A reader that does not know them still rebuilds the clean set.
 
 | Id | Name | Content (uncompressed) |
 |---|---|---|
-| 0x8001 | qc | bit field over all raw pairs as for `keep`; 1 = the pair survived trimming. Every kept pair has its qc bit set |
-| 0x8002 | host | bit field over all raw pairs; 1 = the pair was classed as host. Requires `qc`. For pairs with qc = 1, host = not keep; for pairs with qc = 0, it is the result of aligning the untrimmed pair |
-| 0x8003 | xtrim3_r1 | bases removed from the 3' end of R1, for each pair with qc = 1 and keep = 0 (host pairs that survived trimming), in raw order; same coding as the trim sections (absent = all 0) |
-| 0x8004 | xtrim3_r2 | same for R2 |
-| 0x8005 | xtrim5_r1 | 5' end of R1, same pairs |
-| 0x8006 | xtrim5_r2 | 5' end of R2, same pairs |
-| 0x8010 | sum_trimmed | 40 bytes: number of pairs (u64), bases R1 (u64), bases R2 (u64), CRC-32 of the R1 sequences, R1 qualities, R2 sequences, R2 qualities (u32 each) of the `trimmed` set |
-| 0x8011 | sum_dehosted | same layout for the `dehosted` set; requires `host` |
+| 0x8001 | host | bit field with one bit per pair that is **not** kept, in raw order (bit *j* is `byte[j >> 3] >> (j & 7) & 1`); 1 = the pair was classed as host. Length ⌈(raw pairs − kept pairs) / 8⌉; unused high bits are 0 |
+| 0x8002 | unscreened | same layout; 1 = the pair was removed by the trimmer and has not been screened for host reads yet (its host bit is 0). Present only between `from-sam --dehosted` and `add-host`, which removes it |
+| 0x8010 | sum_dehosted | 40 bytes: number of pairs (u64), bases R1 (u64), bases R2 (u64), CRC-32 of the R1 sequences, R1 qualities, R2 sequences, R2 qualities (u32 each) of the dehosted set. Requires `host` and no `unscreened` |
 
-Readers check that every kept pair has qc = 1, that no kept pair is marked as host, that host
-equals "not kept" among the pairs that survived trimming, and that the pair counts in the sum
-sections match the bit fields.
-
-## Read sets
-
-| Set | Pairs | Bases of each mate | Checksums |
-|---|---|---|---|
-| clean | keep = 1 | `S[a : L − z]` with the trim sections | header |
-| trimmed | qc = 1 | kept pairs as for clean; other pairs `S[a : L − z]` with the xtrim sections | `sum_trimmed` |
-| dehosted | host = 0 | `S` (full length) | `sum_dehosted` |
-| qc-failed | qc = 0 | `S` (full length) | none (count only) |
-
-Within a set, pairs keep their raw order. The checksums of a set are computed as for the clean set
-(see *Checksums*).
-
-### Trim values
-
-Each value is one byte if it is below 255. Otherwise the byte 255 is followed by the value as a
-32-bit unsigned integer. A trim stream holds exactly one value per kept pair.
+Readers check the lengths, that no pair is both host and unscreened, and that the pair count in
+`sum_dehosted` equals raw pairs minus host pairs.
 
 ## Rebuilding a pair
 
@@ -100,6 +77,17 @@ with raw sequence `S` and quality `Q` of length *L*:
 a = trim5[k], z = trim3[k]      (0 if the section is absent; a + z <= L)
 cleaned sequence = S[a : L - z],  cleaned quality = Q[a : L - z]
 ```
+
+## Read sets
+
+| Set | Pairs | Bases of each mate | Checksums |
+|---|---|---|---|
+| clean | keep = 1 | `S[a : L − z]` | header |
+| dehosted | keep = 1, or keep = 0 and host = 0 | `S` (full length) | `sum_dehosted` |
+
+Within a set, pairs keep their raw order. The checksums of a set are computed as for the clean set
+(see *Checksums*). `apply --no-trim` writes the clean pairs at full length and checks the raw
+files against the clean checksums.
 
 ## Checksums
 
