@@ -1,0 +1,169 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN"
+  "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">
+<svg xmlns:xlink="http://www.w3.org/1999/xlink" width="72pt" height="72pt" viewBox="0 0 72 72" xmlns="http://www.w3.org/2000/svg" version="1.1">
+ <metadata>
+  <rdf:RDF xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:cc="http://creativecommons.org/ns#" xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+   <cc:Work>
+    <dc:type rdf:resource="http://purl.org/dc/dcmitype/StillImage"/>
+    <dc:format>image/svg+xml</dc:format>
+    <dc:creator>
+     <cc:Agent>
+      <dc:title>Matplotlib v3.11.2, https://matplotlib.org/</dc:title>
+     </cc:Agent>
+    </dc:creator>
+   </cc:Work>
+  </rdf:RDF>
+ </metadata>
+ <defs>
+  <style type="text/css">*{stroke-linejoin: round; stroke-linecap: butt}</style>
+ </defs>
+ <g id="figure_1">
+  <g id="patch_1">
+   <path d="M 0 72 
+L 72 72 
+L 72 0 
+L 0 0 
+L 0 72 
+z
+" style="fill: none; opacity: 0"/>
+  </g>
+  <g id="axes_1">
+   <g id="patch_2">
+    <path d="M 15.75 72 
+L 56.25 72 
+Q 72 72 72 56.25 
+L 72 15.75 
+Q 72 0 56.25 0 
+L 15.75 0 
+Q 0 0 0 15.75 
+L 0 56.25 
+Q 0 72 15.75 72 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #191919"/>
+   </g>
+   <g id="patch_3">
+    <path d="M 14.625 24.75 
+L 21.375 24.75 
+Q 24.75 24.75 24.75 21.375 
+L 24.75 14.625 
+Q 24.75 11.25 21.375 11.25 
+L 14.625 11.25 
+Q 11.25 11.25 11.25 14.625 
+L 11.25 21.375 
+Q 11.25 24.75 14.625 24.75 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #338ced"/>
+   </g>
+   <g id="patch_4">
+    <path d="M 32.625 24.75 
+L 39.375 24.75 
+Q 42.75 24.75 42.75 21.375 
+L 42.75 14.625 
+Q 42.75 11.25 39.375 11.25 
+L 32.625 11.25 
+Q 29.25 11.25 29.25 14.625 
+L 29.25 21.375 
+Q 29.25 24.75 32.625 24.75 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #338ced"/>
+   </g>
+   <g id="patch_5">
+    <path d="M 50.625 24.75 
+L 57.375 24.75 
+Q 60.75 24.75 60.75 21.375 
+L 60.75 14.625 
+Q 60.75 11.25 57.375 11.25 
+L 50.625 11.25 
+Q 47.25 11.25 47.25 14.625 
+L 47.25 21.375 
+Q 47.25 24.75 50.625 24.75 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #3a4350"/>
+   </g>
+   <g id="patch_6">
+    <path d="M 14.625 42.75 
+L 21.375 42.75 
+Q 24.75 42.75 24.75 39.375 
+L 24.75 32.625 
+Q 24.75 29.25 21.375 29.25 
+L 14.625 29.25 
+Q 11.25 29.25 11.25 32.625 
+L 11.25 39.375 
+Q 11.25 42.75 14.625 42.75 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #338ced"/>
+   </g>
+   <g id="patch_7">
+    <path d="M 32.625 42.75 
+L 39.375 42.75 
+Q 42.75 42.75 42.75 39.375 
+L 42.75 32.625 
+Q 42.75 29.25 39.375 29.25 
+L 32.625 29.25 
+Q 29.25 29.25 29.25 32.625 
+L 29.25 39.375 
+Q 29.25 42.75 32.625 42.75 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #3a4350"/>
+   </g>
+   <g id="patch_8">
+    <path d="M 50.625 42.75 
+L 57.375 42.75 
+Q 60.75 42.75 60.75 39.375 
+L 60.75 32.625 
+Q 60.75 29.25 57.375 29.25 
+L 50.625 29.25 
+Q 47.25 29.25 47.25 32.625 
+L 47.25 39.375 
+Q 47.25 42.75 50.625 42.75 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #338ced"/>
+   </g>
+   <g id="patch_9">
+    <path d="M 14.625 60.75 
+L 21.375 60.75 
+Q 24.75 60.75 24.75 57.375 
+L 24.75 50.625 
+Q 24.75 47.25 21.375 47.25 
+L 14.625 47.25 
+Q 11.25 47.25 11.25 50.625 
+L 11.25 57.375 
+Q 11.25 60.75 14.625 60.75 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #338ced"/>
+   </g>
+   <g id="patch_10">
+    <path d="M 32.625 60.75 
+L 39.375 60.75 
+Q 42.75 60.75 42.75 57.375 
+L 42.75 50.625 
+Q 42.75 47.25 39.375 47.25 
+L 32.625 47.25 
+Q 29.25 47.25 29.25 50.625 
+L 29.25 57.375 
+Q 29.25 60.75 32.625 60.75 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #338ced"/>
+   </g>
+   <g id="patch_11">
+    <path d="M 50.625 60.75 
+L 57.375 60.75 
+Q 60.75 60.75 60.75 57.375 
+L 60.75 50.625 
+Q 60.75 47.25 57.375 47.25 
+L 50.625 47.25 
+Q 47.25 47.25 47.25 50.625 
+L 47.25 57.375 
+Q 47.25 60.75 50.625 60.75 
+z
+" clip-path="url(#p70e66963ad)" style="fill: #338ced"/>
+   </g>
+  </g>
+ </g>
+ <defs>
+  <clipPath id="p70e66963ad">
+   <rect x="0" y="0" width="72" height="72"/>
+  </clipPath>
+ </defs>
+</svg>

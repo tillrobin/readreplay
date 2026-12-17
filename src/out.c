@@ -106,6 +106,7 @@ static inline void put_rec(out_t *o, const block_t *b, const rec_t *r, uint32_t 
     o_put(o, b->d + r->h, kl);
     if (names == NAMES_KNEADDATA) o_put(o, mate == 1 ? "#0/1\n" : "#0/2\n", 5);
     else if (names == NAMES_PLAIN) o_put(o, mate == 1 ? "/1\n" : "/2\n", 3);
+    else if (names == NAMES_SCREEN) o_put(o, mate == 1 ? "#Q/1\n" : "#Q/2\n", 5);
     else o_put(o, "\n", 1);
     o_put(o, b->d + r->s + off, len);
     o_put(o, "\n+\n", 3);

@@ -1,5 +1,30 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- New: host-free reads before trimming from the same mask. `readreplay apply --reads dehosted`
+  writes every raw pair not classed as host, at full length, for archive submission or a
+  different trimming. Recorded by default; `readreplay-clean --no-dehosted` (Nextflow:
+  `--dehosted false`) leaves it out.
+- The pairs the trimmer removes are aligned untrimmed in the same bowtie2 run as the trimmed
+  pairs (new internal command `readreplay join-trimmed`), so pairs with host reads among them are
+  found without a second pass. The trimmed pairs keep KneadData's names, so the cleaned reads stay
+  identical to KneadData. Measured on three public runs: +5 %, +12 % and +19 % first-run time
+  (in proportion to the pairs removed by trimming, 5 to 19 %); masks +0.3 to 4.3 %.
+- Mask format: optional extension sections 0x8001 (one host bit per pair that is not kept) and
+  0x8010 (checksums of the dehosted set). The format version stays 1: readreplay 0.1.x skips the
+  new sections and reads such masks as ordinary masks.
+- `apply --no-trim` now checks the raw files against the clean checksums as well.
+- `readreplay verify` checks the dehosted set too, where a mask records it.
+- Fix: `from-sam` now restores reads that the aligner reports on the reverse strand (SAM stores
+  them reverse-complemented). Earlier versions only read unaligned reads, so they were not affected.
+- Tests: the dehosted set is compared with the true origin of every synthetic read pair.
+- Release archive: `bin/` with `readreplay` (statically linked), `readreplay-clean` and
+  `readreplay-bench`, plus a `.sha256` file; the release job checks that the binary is static and
+  runs the test suite. The README installs it into a conda environment with the dependencies from
+  Bioconda.
+- README: new logo, overview panel and workflow figure; shorter text.
+
 ## 0.1.3 (2026-12-03)
 
 - Fix: when `apply` or `from-sam --emit` wrote to named pipes and the whole output fitted into

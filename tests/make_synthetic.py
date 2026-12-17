@@ -67,8 +67,10 @@ def main():
     lanes1 = [gzip.open(os.path.join(a.outdir, f"sample_L00{k + 1}_R1.fastq.gz"), "wt", compresslevel=1) for k in range(a.lanes)]
     lanes2 = [gzip.open(os.path.join(a.outdir, f"sample_L00{k + 1}_R2.fastq.gz"), "wt", compresslevel=1) for k in range(a.lanes)]
     per_lane = (a.pairs + a.lanes - 1) // a.lanes
+    truth = open(os.path.join(a.outdir, "truth.tsv"), "w")   # read name core -> origin (host/microbe)
     for i in range(a.pairs):
-        src = host if rng.random() < a.host_fraction else rng.choice(microbes)
+        is_host = rng.random() < a.host_fraction
+        src = host if is_host else rng.choice(microbes)
         ins = max(30, int(rng.gauss(320, 110)))
         ins = min(ins, len(src) - 1)
         p = rng.randint(0, len(src) - ins)
@@ -84,9 +86,10 @@ def main():
         lane = i // per_lane
         x, y = rng.randint(1000, 30000), rng.randint(1000, 30000)
         name = f"SIM01:7:FC0001:{lane + 1}:{1101 + i // 5000}:{1000 + i}:{y}"
+        truth.write(f"{name}\t{'host' if is_host else 'microbe'}\n")
         lanes1[lane].write(f"@{name} 1:N:0:ACGTACGT+TTGCAGCA\n{r1}\n+\n{quals(rng, L)}\n")
         lanes2[lane].write(f"@{name} 2:N:0:ACGTACGT+TTGCAGCA\n{r2}\n+\n{quals(rng, L)}\n")
-    for f in lanes1 + lanes2:
+    for f in lanes1 + lanes2 + [truth]:
         f.close()
 
 

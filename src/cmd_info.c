@@ -54,6 +54,13 @@ int cmd_info(int argc, char **argv) {
             (unsigned long long)M.stored[SEC_TRIM3_R2], (unsigned long long)M.stored[SEC_TRIM5_R1],
             (unsigned long long)M.stored[SEC_TRIM5_R2], (unsigned long long)M.stored[SEC_RAWFILES],
             (unsigned long long)M.stored[SEC_META]);
+    /* read sets this mask can rebuild */
+    fprintf(f, ", \"read_sets\": [\"clean\"%s]", M.sum_dehosted.present ? ", \"dehosted\"" : "");
+    if (M.host)
+        fprintf(f, ", \"dehosted\": {\"pairs_host\": %llu, \"pairs_dehosted\": %llu, \"section_bytes\": {\"host\": %llu, "
+                   "\"sum_dehosted\": %llu}}",
+                (unsigned long long)M.n_host, (unsigned long long)(M.n_raw - M.n_host),
+                (unsigned long long)M.stored[sec_slot(SEC_HOST)], (unsigned long long)M.stored[sec_slot(SEC_SUM_DEHOSTED)]);
     for (int m = 0; m < 2; m++) {
         uint64_t n3 = 0, n5 = 0;
         for (uint64_t i = 0; i < M.n_kept; i++) {

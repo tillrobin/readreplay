@@ -18,9 +18,11 @@ process READREPLAY_CLEAN {
     def r1s = (r1 instanceof List ? r1 : [r1]).join(';')
     def r2s = (r2 instanceof List ? r2 : [r2]).join(';')
     def trim = params.trimmomatic_options ? "--trimmomatic-options '${params.trimmomatic_options}'" : ''
+    // --dehosted false may arrive as the string 'false' (newer Nextflow versions)
+    def ext = (params.dehosted.toString().toLowerCase() in ['false', '0', 'no', 'off']) ? '--no-dehosted' : ''
     """
     readreplay-clean -1 '${r1s}' -2 '${r2s}' -x '${index_name}' -o '${meta.id}.rrm' -t ${task.cpus} \\
-        --sequencer-source ${params.sequencer_source} ${trim} \\
+        --sequencer-source ${params.sequencer_source} ${trim} ${ext} \\
         --bowtie2-options '${params.bowtie2_options}' --tmpdir . --stats '${meta.id}.clean.json'
     """
 

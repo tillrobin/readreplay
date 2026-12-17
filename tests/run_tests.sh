@@ -76,6 +76,75 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     expect_ok "derive with 5' trims" readreplay derive -q -o hd.rrm "$R1" "$R2" h1.fq h2.fq
     readreplay apply -q hd.rrm "$R1" "$R2" > hd_apply.fq
     same "derive with 5' trims round trip" hd_apply.fq h.fq
+    # ---------- read set "dehosted" (host removed, untrimmed; recorded by default in one bowtie2 run) ----------
+    norm() { awk 'NR%4==1{n=$1; sub(/^@/,"",n); sub(/\/[12]$/,"",n); sub(/#0$/,"",n)} NR%4==2{q=$0} NR%4==0{print n"\t"q"\t"$0}' "$1"; }
+    expect_ok "readreplay-clean --no-dehosted" readreplay-clean -1 "$R1" -2 "$R2" -x host -o n.rrm -t 2 --no-dehosted \
+        --emit1 ne1.fq --emit2 ne2.fq --stats n.json
+    same "the dehosted screening does not change the clean reads (R1)" ne1.fq e1.fq
+    same "the dehosted screening does not change the clean reads (R2)" ne2.fq e2.fq
+    IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
+    zcat "${L1[@]}" > x_raw1.fq; zcat "${L2[@]}" > x_raw2.fq
+    readreplay apply -q --reads dehosted -1 xd1.fq -2 xd2.fq s.rrm "$R1" "$R2"
+    norm xd1.fq | cut -f1 | sort > xd_names
+    awk '$2=="microbe"{print $1}' truth.tsv | sort > x_microbe
+    cmp -s xd_names x_microbe && ok "--reads dehosted keeps exactly the non-host pairs (ground truth)" \
+        || bad "--reads dehosted: $(comm -3 xd_names x_microbe | wc -l) pairs differ from the ground truth"
+    if cmp -s <(norm xd1.fq) <(norm x_raw1.fq | awk -F'\t' 'NR==FNR{k[$1]=1; next} ($1 in k)' xd_names -) \
+       && cmp -s <(norm xd2.fq) <(norm x_raw2.fq | awk -F'\t' 'NR==FNR{k[$1]=1; next} ($1 in k)' xd_names -); then
+        ok "--reads dehosted reads are the raw reads at full length"
+    else bad "--reads dehosted reads differ from the raw reads"; fi
+    grep -q '"pairs_screened_host": [1-9]' s.json && ok "host reads among the pairs removed by trimming were found" \
+        || bad "no host reads found among the pairs removed by trimming"
+    nb=$(awk '/reads; of these:/{print $1; exit}' s.bowtie2.log)
+    [ "$nb" = 12000 ] && ok "one bowtie2 run aligned all 6000 raw pairs" || bad "bowtie2 aligned $nb reads, expected 12000"
+    expect_ok "verify checks clean and dehosted" bash -c "readreplay verify --stats xv.json s.rrm '$R1' '$R2' && grep -q '\"clean\", \"dehosted\"' xv.json"
+    a=$(readreplay info n.rrm | python3 -c 'import json,sys; print(json.load(sys.stdin)["file_bytes"])')
+    b=$(readreplay info s.rrm | python3 -c 'import json,sys; print(json.load(sys.stdin)["file_bytes"])')
+    echo "      mask bytes: --no-dehosted $a, default $b"
+    expect_fail "--reads dehosted needs the host record" "does not record" readreplay apply -q --reads dehosted -o /dev/null n.rrm "$R1" "$R2"
+    expect_fail "--no-trim with --reads dehosted is refused" "no-trim" readreplay apply -q --no-trim --reads dehosted -o /dev/null s.rrm "$R1" "$R2"
+    # a base changed in a read that only the dehosted set contains (removed by trimming, not host)
+    readreplay apply -q --names plain -1 xk1.fq -2 xk2.fq s.rrm "$R1" "$R2"
+    norm xk1.fq | cut -f1 | sort > xk_names
+    victim=$(comm -23 x_microbe xk_names | head -1)
+    awk -v v="@$victim" 'f{ $0 = (substr($0,1,1)=="A" ? "C" : "A") substr($0,2); f=0 } index($0, v" ")==1 {f=1} {print}' x_raw1.fq > x_mod1.fq
+    expect_ok "a change in a pair removed by trimming does not affect the clean set" readreplay apply -q --no-size-check -o /dev/null s.rrm x_mod1.fq x_raw2.fq
+    expect_fail "...but verify detects it through the dehosted checksum" "dehosted" readreplay verify -q --no-size-check s.rrm x_mod1.fq x_raw2.fq
+    # --no-trim checks the raw files too (through the clean checksum)
+    kvictim=$(head -1 xk_names)
+    awk -v v="@$kvictim" 'f{ $0 = (substr($0,1,1)=="A" ? "C" : "A") substr($0,2); f=0 } index($0, v" ")==1 {f=1} {print}' x_raw1.fq > x_modk1.fq
+    expect_fail "--no-trim detects a changed base in a kept read" "checksum" readreplay apply -q --no-trim --no-size-check -o /dev/null s.rrm x_modk1.fq x_raw2.fq
+    readreplay apply -q --no-trim --stats xnt.json -o /dev/null s.rrm "$R1" "$R2"
+    grep -q '"checksum": "ok"' xnt.json && ok "--no-trim reports checksum ok" || bad "--no-trim does not check the checksum"
+    # the steps by hand: Trimmomatic, join-trimmed, bowtie2, from-sam
+    TOPTS=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["meta"]["provenance"]["trimming"]["steps"])' < <(readreplay info s.rrm))
+    read -r -a TA <<< "$TOPTS"
+    TJ=${TRIMMOMATIC_JAR:-}
+    trimmo() { if [ -n "$TJ" ]; then java -jar "$TJ" "$@"; else trimmomatic "$@"; fi; }
+    readreplay apply -q --names kneaddata -1 x_kn1.fq -2 x_kn2.fq - "$R1" "$R2"
+    trimmo PE -threads 2 -phred33 x_kn1.fq x_kn2.fq xt1.fq /dev/null xt2.fq /dev/null "${TA[@]}" > /dev/null 2>&1
+    expect_ok "join-trimmed" bash -c "readreplay join-trimmed -q -o x_join.fq '$R1' '$R2' xt1.fq xt2.fq"
+    bowtie2 -p 2 --reorder --no-hd --very-sensitive-local -x host -U x_join.fq 2> /dev/null > x_join.sam
+    expect_ok "from-sam on the joined alignment" readreplay from-sam -q -o xs.rrm "$R1" "$R2" x_join.sam
+    readreplay apply -q --reads dehosted -1 xs_d1.fq -2 xs_d2.fq xs.rrm "$R1" "$R2"
+    same "steps by hand == readreplay-clean (dehosted R1)" xs_d1.fq xd1.fq
+    # alignment of the trimmed pairs only: clean set recorded, dehosted set left out with a note
+    readreplay apply -q --names kneaddata -o x_tonly.fq - xt1.fq xt2.fq
+    bowtie2 -p 2 --reorder --no-hd --very-sensitive-local -x host -U x_tonly.fq 2> /dev/null > x_tonly.sam
+    expect_ok "from-sam without the removed pairs notes that dehosted is not recorded" \
+        bash -c "readreplay from-sam -o xt.rrm '$R1' '$R2' x_tonly.sam 2>&1 | grep -q 'dehosted set is not recorded'"
+    readreplay info xt.rrm | grep -q '"read_sets": \["clean"\]' && ok "...and the mask offers the clean set only" || bad "mask from a partial SAM offers dehosted"
+    # failure cases
+    paste - - - - < xt1.fq | shuf --random-source=<(yes) | tr '\t' '\n' > xt1_shuf.fq
+    paste - - - - < xt2.fq | shuf --random-source=<(yes) | tr '\t' '\n' > xt2_shuf.fq
+    expect_fail "join-trimmed rejects trimmed reads out of order" "out of order|not among" readreplay join-trimmed -q -o /dev/null "$R1" "$R2" xt1_shuf.fq xt2_shuf.fq
+    awk -F'\t' 'BEGIN{OFS="\t"} !done && $1 ~ /#Q\/1$/ {$10=substr($10,2); $11=substr($11,2); done=1} {print}' x_join.sam > x_bad.sam
+    expect_fail "from-sam rejects a #Q read that is not full length" "full-length" readreplay from-sam -q -o /dev/null "$R1" "$R2" x_bad.sam
+    if [ -x "${RR_OLD:-}" ]; then
+        "$RR_OLD" apply -q -1 xo1.fq -2 xo2.fq s.rrm "$R1" "$R2" && cmp -s xo1.fq a1.fq && cmp -s xo2.fq a2.fq \
+            && ok "an older readreplay ($("$RR_OLD" version | awk '{print $2}')) reads the new masks: same clean reads" \
+            || bad "older readreplay cannot read the new masks"
+    else skip "RR_OLD not set: compatibility with an older readreplay"; fi
     # ---------- KneadData equivalence ----------
     if command -v kneaddata >/dev/null; then
         IFS=';' read -r -a K1 <<< "$R1"; IFS=';' read -r -a K2 <<< "$R2"
