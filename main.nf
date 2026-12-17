@@ -79,7 +79,8 @@ workflow {
     }
 
     def verified
-    if (params.verify) {
+    // --verify false may arrive as the string 'false' (newer Nextflow versions)
+    if (!(params.verify.toString().toLowerCase() in ['false', '0', 'no', 'off'])) {
         def raw = rows.map { r -> [ r.sample, r.fastq_1.tokenize(';'), r.fastq_2.tokenize(';') ] }
             .groupTuple()
             .map { s, a, b -> [ s, a.flatten().collect { x -> file(x) }, b.flatten().collect { x -> file(x) } ] }
