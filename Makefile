@@ -5,7 +5,7 @@ override LDLIBS += -lz -pthread
 PREFIX  ?= /usr/local
 
 SRC = src/main.c src/util.c src/md5.c src/hash.c src/fastq.c src/out.c src/mask.c \
-      src/cmd_apply.c src/cmd_derive.c src/cmd_fromsam.c src/cmd_info.c
+      src/cmd_apply.c src/cmd_derive.c src/cmd_fromsam.c src/cmd_info.c src/cmd_jointrimmed.c
 OBJ = $(SRC:.c=.o)
 
 all: readreplay

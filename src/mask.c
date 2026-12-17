@@ -57,6 +57,27 @@ static uint32_t *dec_trims(const uint8_t *s, size_t sl, uint64_t n, const char *
 
 /* ---------------- builder ---------------- */
 void mb_init(mbuild_t *B) { memset(B, 0, sizeof *B); }
+void mb_dehosted(mbuild_t *B) {
+    if (B->n_raw) die("internal: dehosted mode must be set before the first pair");
+    B->dh = 1;
+    B->sum_dehosted.present = 1;
+}
+
+static inline void bits_push(bits_t *T, int v) {
+    if (v) T->cur |= (uint8_t)(1u << (T->n & 7));
+    T->n++;
+    if ((T->n & 7) == 0) {
+        buf_byte(&T->b, T->cur);
+        T->cur = 0;
+    }
+}
+static void bits_finish(bits_t *T) {
+    if (T->n & 7) {
+        buf_byte(&T->b, T->cur);
+        T->cur = 0;
+    }
+    if (T->b.n != (T->n + 7) / 8) die("internal: bit field length");
+}
 
 static inline void mb_bit(mbuild_t *B, int keep) {
     if (keep) B->cur |= (uint8_t)(1u << (B->n_raw & 7));
@@ -67,7 +88,32 @@ static inline void mb_bit(mbuild_t *B, int keep) {
     }
 }
 
-void mb_drop(mbuild_t *B) { mb_bit(B, 0); }
+/* pair not kept and absent from the SAM: its host status is unknown, so the dehosted set cannot
+ * be recorded for this mask */
+void mb_drop(mbuild_t *B) {
+    if (B->dh) {
+        bits_push(&B->host, 0);
+        B->n_missing++;
+    }
+    mb_bit(B, 0);
+}
+
+/* pair survived trimming but was removed as host */
+void mb_host(mbuild_t *B) {
+    if (B->dh) {
+        bits_push(&B->host, 1);
+        B->n_host++;
+    }
+    mb_bit(B, 0);
+}
+
+/* pair removed by the trimmer and aligned to the host at full length */
+void mb_screened(mbuild_t *B, int is_host) {
+    if (!B->dh) die("internal: screened pair outside dehosted mode");
+    bits_push(&B->host, is_host);
+    if (is_host) B->n_host++;
+    mb_bit(B, 0);
+}
 
 void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
              const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2) {
@@ -101,8 +147,37 @@ static void add_section(buf_t *table, buf_t *data, uint32_t id, const uint8_t *r
     put_u64(table, (uint64_t)zl);
     buf_put(data, z, zl);
     free(z);
+    if (*nsec >= MAX_SECTIONS) die("internal: too many sections");
     (*nsec)++;
 }
+
+void rrsum_encode(const rrsum_t *S, uint8_t out[RRSUM_BYTES]) {
+    buf_t b = { 0 };
+    put_u64(&b, S->pairs);
+    put_u64(&b, S->bases[0]);
+    put_u64(&b, S->bases[1]);
+    put_u32(&b, S->dseq[0]);
+    put_u32(&b, S->dqual[0]);
+    put_u32(&b, S->dseq[1]);
+    put_u32(&b, S->dqual[1]);
+    if (b.n != RRSUM_BYTES) die("internal: sum size");
+    memcpy(out, b.d, RRSUM_BYTES);
+    buf_free(&b);
+}
+static void rrsum_decode(const uint8_t *p, rrsum_t *S) {
+    S->present = 1;
+    S->pairs = get_u64(p);
+    S->bases[0] = get_u64(p + 8);
+    S->bases[1] = get_u64(p + 16);
+    S->dseq[0] = get_u32(p + 24);
+    S->dqual[0] = get_u32(p + 28);
+    S->dseq[1] = get_u32(p + 32);
+    S->dqual[1] = get_u32(p + 36);
+}
+
+/* header + table + data, written atomically (path.tmpPID + fsync + rename) */
+static uint64_t write_file(const char *path, uint64_t n_raw, uint64_t n_kept, const uint64_t bases[2],
+                           const uint32_t dseq[2], const uint32_t dqual[2], buf_t *table, buf_t *data, uint32_t nsec);
 
 uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const char *meta) {
     if (B->n_raw & 7) {
@@ -110,7 +185,7 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
         B->cur = 0;
     }
     if (B->keep.n != (B->n_raw + 7) / 8) die("internal: bit field length");
-    buf_t table = { 0 }, data = { 0 }, hdr = { 0 };
+    buf_t table = { 0 }, data = { 0 };
     uint32_t nsec = 0;
     add_section(&table, &data, SEC_KEEP, B->keep.d, B->keep.n, &nsec);
     if (B->any3[0]) add_section(&table, &data, SEC_TRIM3_R1, B->t3[0].d, B->t3[0].n, &nsec);
@@ -119,22 +194,39 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
     if (B->any5[1]) add_section(&table, &data, SEC_TRIM5_R2, B->t5[1].d, B->t5[1].n, &nsec);
     if (rawfiles) add_section(&table, &data, SEC_RAWFILES, (const uint8_t *)rawfiles, strlen(rawfiles), &nsec);
     if (meta) add_section(&table, &data, SEC_META, (const uint8_t *)meta, strlen(meta), &nsec);
+    if (B->dh && !B->n_missing) {
+        bits_finish(&B->host);
+        if (B->host.n != B->n_raw - B->n_kept || B->sum_dehosted.pairs != B->n_raw - B->n_host)
+            die("internal: dehosted counts");
+        add_section(&table, &data, SEC_HOST, B->host.b.d, B->host.b.n, &nsec);
+        uint8_t sb[RRSUM_BYTES];
+        rrsum_encode(&B->sum_dehosted, sb);
+        add_section(&table, &data, SEC_SUM_DEHOSTED, sb, RRSUM_BYTES, &nsec);
+    }
+    uint64_t total = write_file(path, B->n_raw, B->n_kept, B->bases, B->dseq, B->dqual, &table, &data, nsec);
+    buf_free(&table);
+    buf_free(&data);
+    return total;
+}
 
+static uint64_t write_file(const char *path, uint64_t n_raw, uint64_t n_kept, const uint64_t bases[2],
+                           const uint32_t dseq[2], const uint32_t dqual[2], buf_t *table, buf_t *data, uint32_t nsec) {
+    buf_t hdr = { 0 };
     buf_put(&hdr, MAGIC, 8);
     put_u32(&hdr, RR_FORMAT_VERSION);
     put_u32(&hdr, nsec);
-    put_u64(&hdr, B->n_raw);
-    put_u64(&hdr, B->n_kept);
-    put_u64(&hdr, B->bases[0]);
-    put_u64(&hdr, B->bases[1]);
-    put_u32(&hdr, B->dseq[0]);
-    put_u32(&hdr, B->dqual[0]);
-    put_u32(&hdr, B->dseq[1]);
-    put_u32(&hdr, B->dqual[1]);
+    put_u64(&hdr, n_raw);
+    put_u64(&hdr, n_kept);
+    put_u64(&hdr, bases[0]);
+    put_u64(&hdr, bases[1]);
+    put_u32(&hdr, dseq[0]);
+    put_u32(&hdr, dqual[0]);
+    put_u32(&hdr, dseq[1]);
+    put_u32(&hdr, dqual[1]);
     put_u32(&hdr, 0);            /* flags */
     put_u32(&hdr, 0);            /* reserved */
     if (hdr.n != HDR_FIXED) die("internal: header size");
-    buf_put(&hdr, table.d, table.n);
+    buf_put(&hdr, table->d, table->n);
     put_u32(&hdr, (uint32_t)crc32(0, hdr.d, (uInt)hdr.n));
 
     size_t pl = strlen(path);
@@ -142,7 +234,7 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
     snprintf(tmp, pl + 16, "%s.tmp%ld", path, (long)getpid());
     FILE *f = fopen(tmp, "wb");
     if (!f) die("cannot create %s: %s", tmp, strerror(errno));
-    if (fwrite(hdr.d, 1, hdr.n, f) != hdr.n || (data.n && fwrite(data.d, 1, data.n, f) != data.n) || fflush(f) ||
+    if (fwrite(hdr.d, 1, hdr.n, f) != hdr.n || (data->n && fwrite(data->d, 1, data->n, f) != data->n) || fflush(f) ||
         fsync(fileno(f)) || fclose(f)) {
         unlink(tmp);
         die("cannot write %s: %s", tmp, strerror(errno));
@@ -151,16 +243,15 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
         unlink(tmp);
         die("cannot rename %s to %s: %s", tmp, path, strerror(errno));
     }
-    uint64_t total = hdr.n + data.n;
+    uint64_t total = hdr.n + data->n;
     free(tmp);
-    buf_free(&table);
-    buf_free(&data);
     buf_free(&hdr);
     return total;
 }
 
 void mb_free(mbuild_t *B) {
     buf_free(&B->keep);
+    buf_free(&B->host.b);
     for (int m = 0; m < 2; m++) {
         buf_free(&B->t3[m]);
         buf_free(&B->t5[m]);
@@ -177,6 +268,8 @@ static const char *sec_name(uint32_t id) {
         case SEC_TRIM5_R2: return "trim5_r2";
         case SEC_RAWFILES: return "rawfiles";
         case SEC_META: return "meta";
+        case SEC_HOST: return "host";
+        case SEC_SUM_DEHOSTED: return "sum_dehosted";
         default: return "unknown";
     }
 }
@@ -218,8 +311,12 @@ void mask_read(const char *path, mask_t *M) {
         uint64_t raw_len = get_u64(e + 8), zl = get_u64(e + 16);
         if (zl > fl - pos) die("%s: section %u exceeds file size", path, id);
         if ((uint32_t)crc32(0, d + pos, (uInt)zl) != crc) die("%s: checksum mismatch in section %s", path, sec_name(id));
-        if (id < 32) M->stored[id] = zl;
-        int known = id == SEC_KEEP || (id >= SEC_TRIM3_R1 && id <= SEC_TRIM5_R2) || id == SEC_RAWFILES || id == SEC_META;
+        for (int j = 0; j < M->nsecs; j++)
+            if (M->secs[j].id == id) die("%s: duplicate section %s (%u)", path, sec_name(id), id);
+        M->secs[M->nsecs++] = (secref_t){ id, crc, raw_len, zl, d + pos };
+        if (sec_slot(id) >= 0) M->stored[sec_slot(id)] = zl;
+        int known = id == SEC_KEEP || (id >= SEC_TRIM3_R1 && id <= SEC_TRIM5_R2) || id == SEC_RAWFILES || id == SEC_META ||
+                    id == SEC_HOST || id == SEC_SUM_DEHOSTED;
         if (!known) {
             if (id & 0x8000u) { pos += zl; continue; }   /* optional section from a newer writer */
             die("%s: unknown required section %u (written by a newer readreplay?)", path, id);
@@ -255,6 +352,15 @@ void mask_read(const char *path, mask_t *M) {
                 M->meta = (char *)raw;
                 raw = NULL;
                 break;
+            case SEC_HOST:
+                if (raw_len != (M->n_raw - M->n_kept + 7) / 8) die("%s: %s bit field has the wrong length", path, sec_name(id));
+                M->host = raw;
+                raw = NULL;
+                break;
+            case SEC_SUM_DEHOSTED:
+                if (raw_len != RRSUM_BYTES) die("%s: section %s has the wrong length", path, sec_name(id));
+                rrsum_decode(raw, &M->sum_dehosted);
+                break;
         }
         free(raw);
         pos += zl;
@@ -268,11 +374,25 @@ void mask_read(const char *path, mask_t *M) {
         if (last >> (M->n_raw & 7)) die("%s: bits set beyond the last raw pair", path);
     }
     if (c != M->n_kept) die("%s: %llu kept bits but header says %llu", path, (unsigned long long)c, (unsigned long long)M->n_kept);
-    free(d);
+
+    /* extensions: bit fields over the pairs that are not kept */
+    uint64_t nk = M->n_raw - M->n_kept;
+    size_t nb = (size_t)((nk + 7) / 8);
+    uint8_t lastmask = (nk & 7) ? (uint8_t)((1u << (nk & 7)) - 1) : 0xff;
+    if (M->host) {
+        for (size_t i = 0; i < nb; i++) M->n_host += (uint64_t)__builtin_popcount(M->host[i]);
+        if (nb && (M->host[nb - 1] & ~lastmask)) die("%s: bits set beyond the last pair that is not kept", path);
+    }
+    if (!!M->host != M->sum_dehosted.present) die("%s: host and sum_dehosted sections must come together", path);
+    if (M->sum_dehosted.present && M->sum_dehosted.pairs != M->n_raw - M->n_host)
+        die("%s: sum_dehosted does not match the host section", path);
+    M->file = d;
 }
 
 void mask_free(mask_t *M) {
     free(M->keep);
+    free(M->host);
+    free(M->file);
     for (int m = 0; m < 2; m++) {
         free(M->t3[m]);
         free(M->t5[m]);

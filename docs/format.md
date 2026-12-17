@@ -54,10 +54,19 @@ that alter line endings or strip the eighth bit are detected.
 Ids with bit 15 set (`0x8000` and above) are optional extensions: readers that do not know them
 skip them. Any other unknown id is an error.
 
-### Trim values
+### Extension sections (readreplay 0.2 and later)
 
-Each value is one byte if it is below 255. Otherwise the byte 255 is followed by the value as a
-32-bit unsigned integer. A trim stream holds exactly one value per kept pair.
+Written by `from-sam` when every raw pair is in the alignment (as `readreplay-clean` arranges with
+`join-trimmed`, unless `--no-dehosted` is given), they let a mask rebuild the dehosted read set (see
+*Read sets* below). A reader that does not know them still rebuilds the clean set.
+
+| Id | Name | Content (uncompressed) |
+|---|---|---|
+| 0x8001 | host | bit field with one bit per pair that is **not** kept, in raw order (bit *j* is `byte[j >> 3] >> (j & 7) & 1`); 1 = the pair was classed as host, either after trimming or, for pairs the trimmer removed, at full length. Length ⌈(raw pairs − kept pairs) / 8⌉; unused high bits are 0 |
+| 0x8010 | sum_dehosted | 40 bytes: number of pairs (u64), bases R1 (u64), bases R2 (u64), CRC-32 of the R1 sequences, R1 qualities, R2 sequences, R2 qualities (u32 each) of the dehosted set |
+
+The two sections come together. Readers check the length of `host`, that its unused bits are 0,
+and that the pair count in `sum_dehosted` equals raw pairs minus host pairs.
 
 ## Rebuilding a pair
 
@@ -68,6 +77,17 @@ with raw sequence `S` and quality `Q` of length *L*:
 a = trim5[k], z = trim3[k]      (0 if the section is absent; a + z <= L)
 cleaned sequence = S[a : L - z],  cleaned quality = Q[a : L - z]
 ```
+
+## Read sets
+
+| Set | Pairs | Bases of each mate | Checksums |
+|---|---|---|---|
+| clean | keep = 1 | `S[a : L − z]` | header |
+| dehosted | keep = 1, or keep = 0 and host = 0 | `S` (full length) | `sum_dehosted` |
+
+Within a set, pairs keep their raw order. The checksums of a set are computed as for the clean set
+(see *Checksums*). `apply --no-trim` writes the clean pairs at full length and checks the raw
+files against the clean checksums.
 
 ## Checksums
 

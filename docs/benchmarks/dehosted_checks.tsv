@@ -1,0 +1,4 @@
+run	host_index	clean_checksum_equal_kneaddata_mask	verify_rc	pairs_raw	pairs_kept	pairs_removed_by_trimming	pairs_host_after_trimming	pairs_screened_host	pairs_dehosted	mask_no_dehosted_bytes	mask_dehosted_bytes	apply_dehosted_wall_s	apply_clean_wall_s
+ERR4330034	human	yes	0	24163782	22872677	1287020	4085	7572	24152125	6517993	6534733	37.586	37.864
+SRR3992975	human	yes	0	18630191	15063273	3505608	61310	21453	18547428	15492430	15573969	31.740	33.434
+SRR10078202	mouse	yes	0	9565540	8260558	985559	319423	45093	9201024	3312979	3455602	15.650	18.277

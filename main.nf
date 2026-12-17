@@ -33,6 +33,7 @@ def helpMessage() {
     --sequencer_source   NexteraPE | TruSeq2 | TruSeq3 | none [${params.sequencer_source}]
     --trimmomatic_options   replace the KneadData default trimming steps
     --bowtie2_options       [${params.bowtie2_options}]
+    --dehosted     record the 'dehosted' read set (host removed, untrimmed); false saves the extra alignment work [${params.dehosted}]
     --verify       re-check every mask against the raw reads after writing [${params.verify}]
     """.stripIndent()
 }
@@ -44,6 +45,7 @@ workflow {
     if (params.help) { helpMessage(); exit(0) }
     if (!params.input) { helpMessage(); error "--input is required" }
     if (!(params.mode in ['clean', 'derive'])) error "--mode must be 'clean' or 'derive'"
+
 
     def rows = channel.fromPath(params.input, checkIfExists: true)
         .splitCsv(header: true, strip: true)

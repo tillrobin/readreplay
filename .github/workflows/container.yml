@@ -51,8 +51,21 @@ jobs:
         run: |
           sudo apt-get update -q && sudo apt-get install -y -q zlib1g-dev
           make CFLAGS="-O2" LDFLAGS="-static"
-          ./readreplay version
-          tar czf readreplay-${GITHUB_REF_NAME}-linux-x86_64.tar.gz readreplay scripts/readreplay-clean scripts/readreplay-bench README.md LICENSE docs/format.md
+          # sanity checks: static, right version, runs
+          ldd readreplay 2>&1 | grep -q 'not a dynamic executable'
+          ./readreplay version | grep -F "readreplay ${GITHUB_REF_NAME#v} "
+          make test
+      - name: Package
+        run: |
+          d=readreplay-${GITHUB_REF_NAME}-linux-x86_64
+          mkdir -p "$d/bin" "$d/docs"
+          install -m 755 readreplay scripts/readreplay-clean scripts/readreplay-bench "$d/bin/"
+          cp README.md LICENSE CHANGELOG.md "$d/"
+          cp docs/format.md "$d/docs/"
+          tar czf "$d.tar.gz" "$d"
+          sha256sum "$d.tar.gz" > "$d.tar.gz.sha256"
       - uses: softprops/action-gh-release@v2
         with:
-          files: readreplay-*-linux-x86_64.tar.gz
+          files: |
+            readreplay-*-linux-x86_64.tar.gz
+            readreplay-*-linux-x86_64.tar.gz.sha256

@@ -41,7 +41,7 @@ static void split_spec(const char *spec, char ***files, int *n) {
 
 #include <sys/stat.h>
 /* Compare file count and sizes with the record in the mask (cheap; catches swapped or wrong files). */
-static void size_check(const mask_t *M, const char *spec1, const char *spec2) {
+void size_check(const mask_t *M, const char *spec1, const char *spec2) {
     if (!M->rawfiles) return;
     rawent_t *v;
     int nv = parse_rawfiles(M->rawfiles, &v);
@@ -97,18 +97,38 @@ static void md5_check(const mask_t *M, pairs_t *P) {
     free(v);
 }
 
+/* Read sets that a mask can rebuild (see docs/format.md, "Read sets"). */
+enum { SET_CLEAN = 0, SET_DEHOSTED = 1, NSETS = 2 };
+static const char *SET_NAME[NSETS] = { "clean", "dehosted" };
+
+static int parse_set(const char *s) {
+    for (int i = 0; i < NSETS; i++) if (!strcmp(s, SET_NAME[i])) return i;
+    die("--reads must be clean or dehosted (got '%s')", s);
+}
+
+static void require_set(const mask_t *M, int set, const char *mpath) {
+    if (set == SET_DEHOSTED && !(M->host && M->sum_dehosted.present))
+        die("%s cannot rebuild the 'dehosted' set: it does not record which removed pairs are host "
+            "(made with readreplay < 0.2, with --no-dehosted, or with derive)", mpath);
+}
+
 static int run(int argc, char **argv, int verify) {
     static struct option lo[] = {
         { "names", required_argument, 0, 'N' },  { "no-trim", no_argument, 0, 'T' },
         { "no-size-check", no_argument, 0, 'S' }, { "md5", no_argument, 0, 'M' },
         { "stats", required_argument, 0, 's' },  { "quiet", no_argument, 0, 'q' },
-        { "help", no_argument, 0, 'h' },         { 0, 0, 0, 0 } };
+        { "reads", required_argument, 0, 'R' },  { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 } };
     const char *o0 = NULL, *o1 = NULL, *o2 = NULL, *stats = NULL;
-    int names = NAMES_KNEADDATA, trim = 1, sizechk = 1, want_md5 = verify, quiet = 0, c;
+    int names = NAMES_KNEADDATA, trim = 1, sizechk = 1, want_md5 = verify, quiet = 0, set = SET_CLEAN, c;
     const char *usage = verify
-        ? "usage: readreplay verify [--no-size-check] [--stats FILE] [-q] MASK R1 R2"
-        : "usage: readreplay apply [-o OUT | -1 OUT1 -2 OUT2] [--names kneaddata|plain|core] [--no-trim]\n"
-          "                        [--md5] [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
+        ? "usage: readreplay verify [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
+          "  checks the clean set and, if recorded, the dehosted set in one pass."
+        : "usage: readreplay apply [-o OUT | -1 OUT1 -2 OUT2] [--reads clean|dehosted] [--no-trim]\n"
+          "                        [--names kneaddata|plain|core] [--md5] [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
+          "  --reads clean     trimmed and host removed (default)\n"
+          "  --reads dehosted  host removed, not trimmed: every raw pair not classed as host, at full length,\n"
+          "                    including pairs the trimmer removed (masks from readreplay-clean 0.2 or later)\n"
+          "  --no-trim         the clean pairs at full length (without the pairs the trimmer removed)\n"
           "  MASK '-' passes all pairs unchanged (renaming/interleaving only).";
     while ((c = getopt_long(argc, argv, verify ? "qh" : "o:1:2:qh", lo, NULL)) != -1) {
         switch (c) {
@@ -121,6 +141,10 @@ static int run(int argc, char **argv, int verify) {
             case 'M': want_md5 = 1; break;
             case 's': stats = optarg; break;
             case 'q': quiet = 1; break;
+            case 'R':
+                if (verify) die("%s", usage);
+                set = parse_set(optarg);
+                break;
             case 'h': puts(usage); return 0;
             default: die("%s", usage);
         }
@@ -128,6 +152,7 @@ static int run(int argc, char **argv, int verify) {
     if (argc - optind != 3) die("%s", usage);
     if (o0 && o1) die("-o and -1/-2 are mutually exclusive");
     if (!!o1 != !!o2) die("-1 and -2 must be given together");
+    if (!trim && set != SET_CLEAN) die("--no-trim only applies to --reads clean (the dehosted set is untrimmed already)");
     const char *mpath = argv[optind], *spec1 = argv[optind + 1], *spec2 = argv[optind + 2];
     if (!strcmp(spec1, spec2)) die("R1 and R2 are the same file");
 
@@ -136,12 +161,19 @@ static int run(int argc, char **argv, int verify) {
     memset(&M, 0, sizeof M);
     if (all) {
         if (verify) die("verify needs a mask");
+        if (set != SET_CLEAN) die("--reads needs a mask");
         trim = 0;
         want_md5 = 0;
     } else {
         mask_read(mpath, &M);
+        require_set(&M, set, mpath);
         if (sizechk) size_check(&M, spec1, spec2);
     }
+
+    /* checksums computed: the clean set always (trimmed coordinates, also with --no-trim, as a check
+     * that the raw files match), the dehosted set when written or verified */
+    int want_dh = !all && (verify ? M.sum_dehosted.present : set == SET_DEHOSTED);
+    rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
 
     writer_t W;
     writer_open(&W, o0, o1, o2, names, !verify);
@@ -149,8 +181,7 @@ static int run(int argc, char **argv, int verify) {
     pairs_open(&P, spec1, spec2, want_md5);
     const block_t *b1, *b2;
     const rec_t *r1, *r2;
-    uint64_t k = 0, bases_in = 0, bases[2] = { 0, 0 };
-    uint32_t dseq[2] = { 0, 0 }, dqual[2] = { 0, 0 };
+    uint64_t k = 0, j = 0, nout = 0, bases_in = 0, bases[2] = { 0, 0 };
     while (pairs_next(&P, &b1, &r1, &b2, &r2)) {
         uint64_t i = P.n - 1;
         bases_in += r1->sl + r2->sl;
@@ -158,48 +189,66 @@ static int run(int argc, char **argv, int verify) {
             writer_pair(&W, b1, r1, 0, r1->sl, b2, r2, 0, r2->sl);
             bases[0] += r1->sl;
             bases[1] += r2->sl;
-            k++;
+            nout++;
             continue;
         }
         if (i >= M.n_raw) die("raw input has more pairs than the mask records (%llu); wrong files?", (unsigned long long)M.n_raw);
-        if (!(M.keep[i >> 3] >> (i & 7) & 1)) continue;
-        uint32_t o[2] = { 0, 0 }, l[2] = { r1->sl, r2->sl };
-        if (trim) {
-            for (int m = 0; m < 2; m++) {
-                uint64_t a = M.t5[m] ? M.t5[m][k] : 0, z = M.t3[m] ? M.t3[m][k] : 0;
-                if (a + z > l[m])
-                    die("trim lengths exceed the R%d read length at pair %llu; raw files do not match the mask",
-                        m + 1, (unsigned long long)i + 1);
-                o[m] = (uint32_t)a;
-                l[m] -= (uint32_t)(a + z);
-            }
-        }
         const block_t *bb[2] = { b1, b2 };
         const rec_t *rr[2] = { r1, r2 };
-        for (int m = 0; m < 2; m++) {
-            dseq[m] = rr_crc(dseq[m], bb[m]->d + rr[m]->s + o[m], l[m]);
-            dqual[m] = rr_crc(dqual[m], bb[m]->d + rr[m]->q + o[m], l[m]);
-            bases[m] += l[m];
+        int kept = bit_get(M.keep, i), is_host = 0;
+        if (!kept) {
+            if (M.host) is_host = bit_get(M.host, j);
+            j++;
         }
+        uint32_t to[2] = { 0, 0 }, tl[2] = { r1->sl, r2->sl };   /* trimmed coordinates of a kept pair */
+        if (kept) {
+            for (int m = 0; m < 2; m++) {
+                uint64_t a = M.t5[m] ? M.t5[m][k] : 0, z = M.t3[m] ? M.t3[m][k] : 0;
+                if (a + z > tl[m])
+                    die("trim lengths exceed the R%d read length at pair %llu; raw files do not match the mask",
+                        m + 1, (unsigned long long)i + 1);
+                to[m] = (uint32_t)a;
+                tl[m] -= (uint32_t)(a + z);
+                rrsum_add(&acc_clean, m, bb[m]->d + rr[m]->s + to[m], bb[m]->d + rr[m]->q + to[m], tl[m]);
+            }
+            acc_clean.pairs++;
+            k++;
+        }
+        if (want_dh && !is_host) {
+            for (int m = 0; m < 2; m++) rrsum_add(&acc_dh, m, bb[m]->d + rr[m]->s, bb[m]->d + rr[m]->q, rr[m]->sl);
+            acc_dh.pairs++;
+        }
+        if (verify) continue;
+        int member = set == SET_CLEAN ? kept : !is_host;
+        if (!member) continue;
+        int full = set != SET_CLEAN || !trim;
+        uint32_t o[2] = { full ? 0 : to[0], full ? 0 : to[1] }, l[2] = { full ? r1->sl : tl[0], full ? r2->sl : tl[1] };
         writer_pair(&W, b1, r1, o[0], l[0], b2, r2, o[1], l[1]);
-        k++;
+        bases[0] += l[0];
+        bases[1] += l[1];
+        nout++;
     }
     pairs_close(&P);
     writer_close(&W);
 
-    int digest_ok = -1;
+    const char *checksum = "not checked";
     if (!all) {
         if (P.n != M.n_raw)
             die("raw input has %llu pairs, the mask records %llu; wrong or truncated files?",
                 (unsigned long long)P.n, (unsigned long long)M.n_raw);
-        if (k != M.n_kept) die("internal: kept %llu, mask says %llu", (unsigned long long)k, (unsigned long long)M.n_kept);
-        if (trim) {
-            digest_ok = bases[0] == M.bases[0] && bases[1] == M.bases[1] && dseq[0] == M.dseq[0] &&
-                        dseq[1] == M.dseq[1] && dqual[0] == M.dqual[0] && dqual[1] == M.dqual[1];
-            if (!digest_ok)
-                die("output checksum does not match the mask: the raw files differ from those the mask was made from%s",
-                    verify ? "" : " (output is invalid)");
+        if (k != M.n_kept || j != M.n_raw - M.n_kept) die("internal: kept %llu, mask says %llu", (unsigned long long)k, (unsigned long long)M.n_kept);
+        if (acc_clean.bases[0] != M.bases[0] || acc_clean.bases[1] != M.bases[1] || acc_clean.dseq[0] != M.dseq[0] ||
+            acc_clean.dseq[1] != M.dseq[1] || acc_clean.dqual[0] != M.dqual[0] || acc_clean.dqual[1] != M.dqual[1])
+            die("output checksum does not match the mask: the raw files differ from those the mask was made from%s",
+                verify ? "" : " (output is invalid)");
+        if (want_dh) {
+            const rrsum_t *a = &acc_dh, *r = &M.sum_dehosted;
+            if (a->pairs != r->pairs || a->bases[0] != r->bases[0] || a->bases[1] != r->bases[1] || a->dseq[0] != r->dseq[0] ||
+                a->dseq[1] != r->dseq[1] || a->dqual[0] != r->dqual[0] || a->dqual[1] != r->dqual[1])
+                die("checksum of the 'dehosted' set does not match the mask: the raw files differ from those the mask "
+                    "was made from%s", verify ? "" : " (output is invalid)");
         }
+        checksum = "ok";
         if (want_md5) md5_check(&M, &P);
     }
     FILE *sf = NULL;
@@ -210,12 +259,18 @@ static int run(int argc, char **argv, int verify) {
         sf = stderr;
     }
     if (sf) {
-        fprintf(sf, "{\"command\": \"%s\", \"pairs_raw\": %llu, \"pairs_out\": %llu, \"bases_raw\": %llu, "
-                    "\"bases_out\": %llu, \"trimmed\": %s, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
-                verify ? "verify" : "apply", (unsigned long long)P.n, (unsigned long long)k,
-                (unsigned long long)bases_in,
-                (unsigned long long)(bases[0] + bases[1]), trim ? "true" : "false",
-                digest_ok == 1 ? "ok" : "not checked", want_md5 ? "ok" : "not checked");
+        if (verify)
+            fprintf(sf, "{\"command\": \"verify\", \"pairs_raw\": %llu, \"bases_raw\": %llu, \"sets_checked\": [\"clean\"%s], "
+                        "\"pairs_out\": %llu, \"bases_out\": %llu, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
+                    (unsigned long long)P.n, (unsigned long long)bases_in, want_dh ? ", \"dehosted\"" : "",
+                    (unsigned long long)acc_clean.pairs, (unsigned long long)(acc_clean.bases[0] + acc_clean.bases[1]),
+                    checksum, want_md5 ? "ok" : "not checked");
+        else
+            fprintf(sf, "{\"command\": \"apply\", \"reads\": \"%s\", \"pairs_raw\": %llu, \"pairs_out\": %llu, \"bases_raw\": %llu, "
+                        "\"bases_out\": %llu, \"trimmed\": %s, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
+                    all ? "all" : SET_NAME[set], (unsigned long long)P.n, (unsigned long long)nout,
+                    (unsigned long long)bases_in, (unsigned long long)(bases[0] + bases[1]),
+                    !all && trim && set == SET_CLEAN ? "true" : "false", checksum, want_md5 ? "ok" : "not checked");
         if (sf != stderr && fclose(sf)) die("cannot write %s", stats);
     }
     if (verify && !quiet) note("OK");
