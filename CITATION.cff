@@ -17,6 +17,14 @@ url: "https://github.com/tillrobin/readreplay"
 license: MIT
 version: 0.2.0
 date-released: "2026-12-18"
+doi: 10.5281/zenodo.25375289
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25375289
+    description: "Concept DOI: all versions, resolves to the latest"
+  - type: doi
+    value: 10.5281/zenodo.25375290
+    description: "readreplay 0.2.0"
 keywords:
   - metagenomics
   - bioinformatics
