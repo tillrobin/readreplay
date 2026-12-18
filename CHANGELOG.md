@@ -5,6 +5,9 @@
 - `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
   set, refusal of a changed raw file); runs in CI and is part of the release archive.
 - README: gravlax and Cerberus under related work.
+- KneadData 0.12.4: the test suite now also runs KneadData on raw Casava 1.8 headers; the
+  output equals `readreplay-clean`, read names included (KneadData 0.12.0 could not pair such
+  headers; fixed in 0.12.1). CI uses KneadData 0.12.4. README: compatibility section updated.
 
 ## 0.2.0 (2026-12-18)
 

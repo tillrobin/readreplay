@@ -226,8 +226,12 @@ With `-profile conda`, bowtie2 and Trimmomatic come from Bioconda and readreplay
 
 ## Compatibility with KneadData
 
-`readreplay-clean` reproduces KneadData 0.12 with `--bypass-trf`; the paired output is
-byte-identical apart from order (checked in the test suite):
+`readreplay-clean` reproduces KneadData 0.12 with `--bypass-trf`. With KneadData 0.12.4, the
+current Bioconda version, the paired output is byte-identical apart from order, read names
+included, for Casava 1.8, ENA-style and plain headers (checked in the test suite). With KneadData
+0.12.0, used for the benchmarks below, reads, sequences and qualities are identical as well; only
+the read names differ where headers contain a space (0.12.0 replaces it with `.`, 0.12.1 and later
+keep the first word, as readreplay does). Settings:
 
 - Trimmomatic `PE -phred33` with `MINLEN:60 ILLUMINACLIP:NexteraPE-PE.fa:2:30:10:8:TRUE
   SLIDINGWINDOW:4:20 MINLEN:<50 % of the first read length>` (`--sequencer-source` as in KneadData).
@@ -237,10 +241,10 @@ byte-identical apart from order (checked in the test suite):
 Deliberate differences:
 
 - Pairs are written in raw-read order.
-- Reads are paired by the first token of the name. KneadData 0.12 turns the space in Casava 1.8
-  headers (`@name 1:N:0:ACGT`, as written by bcl2fastq) into `.`, so R1 and R2 no longer match and
-  **all reads end up as orphans**. This affects FASTQ files straight from the sequencer, not the
-  ENA downloads used here.
+- Reads are paired by the first word of the name. KneadData 0.12.0 turned the space in Casava 1.8
+  headers (`@name 1:N:0:ACGT`, as written by bcl2fastq) into `.`, so R1 and R2 no longer matched
+  and **all reads ended up as orphans**; KneadData 0.12.1 and later pair them correctly, as
+  readreplay always has.
 - Unpaired survivors (orphans) are not recorded; tandem-repeat removal (TRF) is not supported.
 
 ## Masks from other host-removal tools

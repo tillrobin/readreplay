@@ -160,6 +160,24 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
         else
             bad "KneadData run failed (see $W/kd.log)"
         fi
+        # raw Casava 1.8 headers (with a space): KneadData 0.12.0 turns the space into '.', so R1 and
+        # R2 no longer pair up (all reads end as orphans); fixed in KneadData 0.12.1
+        kv=$(kneaddata --version 2>&1 | awk '{print $NF}' | tail -1)
+        if [ "$kv" != "v0.12.0" ]; then
+            zcat "${K1[@]}" > kraw_1.fq; zcat "${K2[@]}" > kraw_2.fq
+            if kneaddata --input1 kraw_1.fq --input2 kraw_2.fq --reference-db host --output kdr --output-prefix kdr \
+                 --threads 2 --bypass-trf ${tdir:+--trimmomatic "$tdir"} > kdr.log 2>&1; then
+                for m in 1 2; do
+                    [ -s "kdr/kdr_paired_$m.fastq" ] && [ "$(sort "kdr/kdr_paired_$m.fastq" | md5sum)" = "$(sort "e$m.fq" | md5sum)" ] \
+                        && ok "KneadData $kv on raw Casava headers: paired_$m == readreplay, names included" \
+                        || bad "KneadData $kv on raw Casava headers: paired_$m differs"
+                done
+            else
+                bad "KneadData run on raw headers failed (see $W/kdr.log)"
+            fi
+        else
+            skip "KneadData 0.12.0 cannot pair raw Casava 1.8 headers (fixed in 0.12.1): raw-header test"
+        fi
     else
         skip "KneadData not installed: equivalence test"
     fi
