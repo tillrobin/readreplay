@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0 (2026-12-18)
 
 - New: host-free reads before trimming from the same mask. `readreplay apply --reads dehosted`
   writes every raw pair not classed as host, at full length, for archive submission or a
