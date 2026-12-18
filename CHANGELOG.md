@@ -24,6 +24,8 @@
   runs the test suite. The README installs it into a conda environment with the dependencies from
   Bioconda.
 - README: new logo, overview panel and workflow figure; shorter text.
+- `CITATION.cff` and `.zenodo.json`: citation metadata (author with ORCID and affiliation); each
+  release is archived on Zenodo with a DOI.
 
 ## 0.1.3 (2026-12-03)
 
