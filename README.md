@@ -425,9 +425,12 @@ Braunschweig, Germany. Questions, bug reports and suggestions: please open an is
 
 ## Citation
 
-If you use readreplay, please cite this repository (a `CITATION.cff` will follow with the first
-release) and the tools it runs: Trimmomatic (Bolger et al., 2014), bowtie2 (Langmead & Salzberg,
-2012) and, for the compatible mode, KneadData (bioBakery).
+If you use readreplay, please cite it with the DOI of the version you used: each release is
+archived on Zenodo, and "Cite this repository" on the GitHub page gives the reference
+([`CITATION.cff`](CITATION.cff)). Please also cite the tools it runs: Trimmomatic
+([Bolger et al., 2014](https://doi.org/10.1093/bioinformatics/btu170)), bowtie2
+([Langmead & Salzberg, 2012](https://doi.org/10.1038/nmeth.1923)) and, for the compatible mode,
+KneadData (bioBakery).
 
 ## Licence
 

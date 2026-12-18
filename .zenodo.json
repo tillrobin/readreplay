@@ -1,0 +1,33 @@
+{
+  "title": "readreplay: compact, verifiable masks instead of cleaned sequencing reads",
+  "upload_type": "software",
+  "description": "<p>readreplay records how paired-end reads were cleaned (trimming and host removal) in a compact mask and rebuilds the cleaned reads from the raw reads on demand, verified against checksums. The first run is compatible with KneadData; masks can also be derived from existing KneadData, Hostile or Deacon output. The same mask also yields host-free reads before trimming.</p><p>Source code and documentation: <a href=\"https://github.com/tillrobin/readreplay\">https://github.com/tillrobin/readreplay</a></p>",
+  "creators": [
+    {
+      "name": "Lesker, Till Robin",
+      "affiliation": "Department of Microbial Immune Regulation, Helmholtz Centre for Infection Research (HZI), Braunschweig, Germany",
+      "orcid": "0000-0002-3085-6438"
+    }
+  ],
+  "license": "MIT",
+  "access_right": "open",
+  "keywords": [
+    "metagenomics",
+    "bioinformatics",
+    "sequencing reads",
+    "FASTQ",
+    "read trimming",
+    "host removal",
+    "data storage",
+    "KneadData",
+    "Nextflow"
+  ],
+  "related_identifiers": [
+    {
+      "identifier": "https://github.com/tillrobin/readreplay",
+      "relation": "isSupplementTo",
+      "resource_type": "software",
+      "scheme": "url"
+    }
+  ]
+}
