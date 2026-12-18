@@ -48,6 +48,7 @@ jobs:
           export PATH="$HOME/rrbin:$PATH"
           python3 tests/make_synthetic.py testdata --pairs 4000 --lanes 2
           bowtie2-build -q testdata/host.fa testdata/host
+          bash examples/demo.sh /tmp/readreplay-demo
           nextflow run . -profile test
           cat results_test/readreplay_summary.tsv
           awk -F'\t' 'NR > 1 && ($6 != "ok" || $7 != "ok") { bad = 1 } END { exit bad }' results_test/readreplay_summary.tsv

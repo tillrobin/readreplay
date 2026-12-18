@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
+  set, refusal of a changed raw file); runs in CI and is part of the release archive.
+- README: gravlax and Cerberus under related work.
+
 ## 0.2.0 (2026-12-18)
 
 - New: host-free reads before trimming from the same mask. `readreplay apply --reads dehosted`
