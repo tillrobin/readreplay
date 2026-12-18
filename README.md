@@ -5,6 +5,10 @@
   </picture>
 </h1>
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25375289.svg)](https://doi.org/10.5281/zenodo.25375289)
+[![Release](https://img.shields.io/github/v/release/tillrobin/readreplay)](https://github.com/tillrobin/readreplay/releases/latest)
+[![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
+
 **Keep raw reads, not cleaned copies.** readreplay records how paired-end reads were cleaned
 (trimming and host removal) in a small mask, and rebuilds the cleaned reads from the raw reads
 whenever a tool needs them, checked against checksums.
@@ -425,9 +429,11 @@ Braunschweig, Germany. Questions, bug reports and suggestions: please open an is
 
 ## Citation
 
-If you use readreplay, please cite it with the DOI of the version you used: each release is
-archived on Zenodo, and "Cite this repository" on the GitHub page gives the reference
-([`CITATION.cff`](CITATION.cff)). Please also cite the tools it runs: Trimmomatic
+If you use readreplay, please cite the version you used. Each release is archived on Zenodo:
+[10.5281/zenodo.25375289](https://doi.org/10.5281/zenodo.25375289) always resolves to the latest
+version and lists the DOI of each one (0.2.0:
+[10.5281/zenodo.25375290](https://doi.org/10.5281/zenodo.25375290)). "Cite this repository" on the
+GitHub page gives the reference ([`CITATION.cff`](CITATION.cff)). Please also cite the tools it runs: Trimmomatic
 ([Bolger et al., 2014](https://doi.org/10.1093/bioinformatics/btu170)), bowtie2
 ([Langmead & Salzberg, 2012](https://doi.org/10.1038/nmeth.1923)) and, for the compatible mode,
 KneadData (bioBakery).
