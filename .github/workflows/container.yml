@@ -58,8 +58,10 @@ jobs:
       - name: Package
         run: |
           d=readreplay-${GITHUB_REF_NAME}-linux-x86_64
-          mkdir -p "$d/bin" "$d/docs"
+          mkdir -p "$d/bin" "$d/docs" "$d/examples" "$d/tests"
           install -m 755 readreplay scripts/readreplay-clean scripts/readreplay-bench "$d/bin/"
+          cp examples/demo.sh "$d/examples/"
+          cp tests/make_synthetic.py "$d/tests/"
           cp README.md LICENSE CHANGELOG.md "$d/"
           cp docs/format.md "$d/docs/"
           tar czf "$d.tar.gz" "$d"

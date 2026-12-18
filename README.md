@@ -92,6 +92,14 @@ make install PREFIX=$CONDA_PREFIX     # or $HOME/.local without conda
 
 A container recipe is in [`containers/`](containers/); the Nextflow pipeline uses it.
 
+**Try it in two minutes.** With the tools installed, the demo makes 20,000 synthetic read pairs,
+runs the first cleaning, replays the cleaned reads, writes the host-free set and shows that a
+changed raw file is refused (about 15 s on two threads):
+
+```bash
+bash examples/demo.sh      # from a clone or the unpacked release archive; works in ./readreplay-demo
+```
+
 ## Quick start
 
 ### 1. First run: clean and record
@@ -416,6 +424,12 @@ but parts of the idea exist:
 - **Compression.** Genozip co-compresses a BAM with its FASTQ files
   ([Lan et al., 2023](https://doi.org/10.1101/2023.07.07.548069)); reference-based compressors
   store reads as differences to a genome. Neither describes a cleaning step.
+- **Store once, replay later** in another setting: [gravlax](https://github.com/COMBINE-lab/gravlax)
+  keeps compact alignment evidence for single-cell RNA-seq and replays annotations and queries
+  without realignment.
+- **Several outputs from one host-removal run:** [Cerberus](https://github.com/iowa69/cerberus)
+  writes FASTQ files for assembly, profiling and public release at once; readreplay records both of
+  its read sets in one mask instead of as files.
 - **Host-removal tools** such as [Hostile](https://doi.org/10.1093/bioinformatics/btad728),
   [Deacon](https://doi.org/10.1101/2025.06.09.658732) and NCBI's
   [sra-human-scrubber](https://github.com/ncbi/sra-human-scrubber) write cleaned FASTQ files; their
