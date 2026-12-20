@@ -41,10 +41,10 @@ int cmd_info(int argc, char **argv) {
     FILE *f = stdout;
     fprintf(f, "{\"file\": ");
     json_str(f, argv[optind]);
-    fprintf(f, ", \"file_bytes\": %llu, \"format_version\": %u, \"pairs_raw\": %llu, \"pairs_kept\": %llu, "
+    fprintf(f, ", \"file_bytes\": %llu, \"format_version\": %u, \"layout\": \"%s\", \"pairs_raw\": %llu, \"pairs_kept\": %llu, "
                "\"fraction_kept\": %.6f, \"bases_kept_r1\": %llu, \"bases_kept_r2\": %llu, "
                "\"checksum\": \"%08x%08x%08x%08x\", \"bytes_per_raw_pair\": %.4f",
-            (unsigned long long)M.file_size, RR_FORMAT_VERSION, (unsigned long long)M.n_raw,
+            (unsigned long long)M.file_size, RR_FORMAT_VERSION, M.single ? "single" : "paired", (unsigned long long)M.n_raw,
             (unsigned long long)M.n_kept, M.n_raw ? (double)M.n_kept / (double)M.n_raw : 0.0,
             (unsigned long long)M.bases[0], (unsigned long long)M.bases[1], M.dseq[0], M.dqual[0], M.dseq[1],
             M.dqual[1], M.n_raw ? (double)M.file_size / (double)M.n_raw : 0.0);
@@ -61,7 +61,7 @@ int cmd_info(int argc, char **argv) {
                    "\"sum_dehosted\": %llu}}",
                 (unsigned long long)M.n_host, (unsigned long long)(M.n_raw - M.n_host),
                 (unsigned long long)M.stored[sec_slot(SEC_HOST)], (unsigned long long)M.stored[sec_slot(SEC_SUM_DEHOSTED)]);
-    for (int m = 0; m < 2; m++) {
+    for (int m = 0; m < (M.single ? 1 : 2); m++) {
         uint64_t n3 = 0, n5 = 0;
         for (uint64_t i = 0; i < M.n_kept; i++) {
             if (M.t3[m] && M.t3[m][i]) n3++;
@@ -71,7 +71,7 @@ int cmd_info(int argc, char **argv) {
                 m + 1, (unsigned long long)n5);
     }
     if (hist) {
-        for (int m = 0; m < 2; m++) {
+        for (int m = 0; m < (M.single ? 1 : 2); m++) {
             uint64_t h[257] = { 0 };
             for (uint64_t i = 0; i < M.n_kept; i++) {
                 uint32_t t = (M.t3[m] ? M.t3[m][i] : 0) + (M.t5[m] ? M.t5[m][i] : 0);

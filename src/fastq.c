@@ -286,13 +286,30 @@ size_t name_core_len(const char *h, size_t tl) {
 
 void pairs_open(pairs_t *P, const char *spec1, const char *spec2, int want_md5) {
     memset(P, 0, sizeof *P);
+    P->nm = spec2 ? 2 : 1;
+    /* start both readers before waiting for data: with named pipes the producer may open its
+     * outputs one after the other and write only once all are open */
     reader_start(&P->r[0], spec1, 1, want_md5);
-    reader_start(&P->r[1], spec2, 2, want_md5);
+    if (spec2) reader_start(&P->r[1], spec2, 2, want_md5);
     P->b[0] = reader_next(&P->r[0]);
-    P->b[1] = reader_next(&P->r[1]);
+    if (spec2) P->b[1] = reader_next(&P->r[1]);
 }
 
 int pairs_next(pairs_t *P, const block_t **b1, const rec_t **r1, const block_t **b2, const rec_t **r2) {
+    if (P->nm == 1) {
+        if (P->b[0] && P->i[0] == P->b[0]->n) {
+            reader_release(&P->r[0], P->b[0]);
+            P->b[0] = reader_next(&P->r[0]);
+            P->i[0] = 0;
+        }
+        if (!P->b[0]) return 0;
+        *b1 = P->b[0];
+        *r1 = &P->b[0]->r[P->i[0]++];
+        *b2 = NULL;
+        *r2 = NULL;
+        P->n++;
+        return 1;
+    }
     for (int m = 0; m < 2; m++) {
         if (P->b[m] && P->i[m] == P->b[m]->n) {
             reader_release(&P->r[m], P->b[m]);
@@ -315,7 +332,7 @@ int pairs_next(pairs_t *P, const block_t **b1, const rec_t **r1, const block_t *
 }
 
 void pairs_close(pairs_t *P) {
-    for (int m = 0; m < 2; m++) {
+    for (int m = 0; m < P->nm; m++) {
         if (P->b[m]) die("internal: pairs_close before end of input");
         reader_join(&P->r[m]);
     }

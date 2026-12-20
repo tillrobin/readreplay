@@ -48,6 +48,7 @@ that alter line endings or strip the eighth bit are detected.
 | 3 | trim3_r2 | same for R2 | no |
 | 4 | trim5_r1 | bases removed from the 5' end of each kept R1 | no |
 | 5 | trim5_r2 | same for R2 | no |
+| 6 | layout | 1 byte; `1` = single-end reads (readreplay 0.3 and later; absent = read pairs) | no |
 | 16 | rawfiles | tab-separated text: header `mate index size md5 name`, then one line per raw input file (`md5` is `-` if not recorded, `name` is the base name only) | no |
 | 17 | meta | UTF-8 JSON object: tool, version, method, creation time and a `provenance` object supplied by the caller (trimming steps, host index, versions) | no |
 
@@ -67,6 +68,14 @@ Written by `from-sam` when every raw pair is in the alignment (as `readreplay-cl
 
 The two sections come together. Readers check the length of `host`, that its unused bits are 0,
 and that the pair count in `sum_dehosted` equals raw pairs minus host pairs.
+
+## Single-end masks
+
+A mask with the `layout` section (value 1) describes single-end reads: "pair" then means one read,
+all R2 fields of the header (bases, CRCs) are 0, the R2 trim sections are absent, `rawfiles`
+lists mate 1 only, and the R2 fields of `sum_dehosted` are 0. Because `layout` is a required id
+(below 0x8000), readers that do not know it (readreplay 0.2 and older) refuse such a mask instead
+of misreading it. Masks of read pairs do not contain the section and are unchanged.
 
 ## Rebuilding a pair
 

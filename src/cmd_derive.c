@@ -71,6 +71,7 @@ int cmd_derive(int argc, char **argv) {
     const char *usage =
         "usage: readreplay derive -o MASK [--name-style token|kneaddata] [--meta JSON] [--no-md5]\n"
         "                         [--stats FILE] [-q] RAW1 RAW2 CLEAN1 CLEAN2\n"
+        "       readreplay derive -o MASK [options] RAW CLEAN   (single-end)\n"
         "  CLEAN1/CLEAN2: cleaned pairs in any order; reads may be trimmed at either end.\n"
         "  --name-style kneaddata: raw headers contained spaces that KneadData turned into '.'";
     const char *out = NULL, *meta = NULL, *stats = NULL;
@@ -91,34 +92,37 @@ int cmd_derive(int argc, char **argv) {
             default: die("%s", usage);
         }
     }
-    if (argc - optind != 4 || !out) die("%s", usage);
-    const char *raw1 = argv[optind], *raw2 = argv[optind + 1];
+    int nargs = argc - optind;
+    if ((nargs != 4 && nargs != 2) || !out) die("%s", usage);
+    const int nm = nargs / 2;
+    const char *raw1 = argv[optind], *raw2 = nm == 2 ? argv[optind + 1] : NULL;
     char *metatxt = build_meta(style == STYLE_TOKEN ? "derive" : "derive (kneaddata names)", argc, argv, meta);
 
-    loader_t L[2] = { { argv[optind + 2], 1, { 0 }, 0, 0 }, { argv[optind + 3], 2, { 0 }, 0, 0 } };
+    loader_t L[2] = { { argv[optind + nm], 1, { 0 }, 0, 0 }, { nm == 2 ? argv[optind + 3] : NULL, 2, { 0 }, 0, 0 } };
     pthread_t th[2];
-    for (int m = 0; m < 2; m++)
+    for (int m = 0; m < nm; m++)
         if (pthread_create(&th[m], NULL, load_clean, &L[m])) die("cannot start thread");
-    for (int m = 0; m < 2; m++) pthread_join(th[m], NULL);
-    if (L[0].n != L[1].n)
+    for (int m = 0; m < nm; m++) pthread_join(th[m], NULL);
+    if (nm == 2 && L[0].n != L[1].n)
         die("cleaned files differ in read count (%llu vs %llu)", (unsigned long long)L[0].n, (unsigned long long)L[1].n);
 
     mbuild_t B;
     mb_init(&B);
+    B.single = nm == 1;
     pairs_t P;
     pairs_open(&P, raw1, raw2, want_md5);
     const block_t *bb[2];
     const rec_t *rr[2];
     buf_t tmp = { 0 };
     while (pairs_next(&P, &bb[0], &rr[0], &bb[1], &rr[1])) {
-        hent_t *e[2];
-        for (int m = 0; m < 2; m++) e[m] = ht_find(&L[m].t, raw_key(bb[m], rr[m], style, &tmp));
+        hent_t *e[2] = { NULL, NULL };
+        for (int m = 0; m < nm; m++) e[m] = ht_find(&L[m].t, raw_key(bb[m], rr[m], style, &tmp));
         if (!e[0] && !e[1]) { mb_drop(&B); continue; }
-        if (!e[0] || !e[1])
+        if (nm == 2 && (!e[0] || !e[1]))
             die("raw pair %llu (%.*s) appears in only one of the cleaned files", (unsigned long long)P.n,
                 (int)(rr[0]->tl < 200 ? rr[0]->tl : 200), bb[0]->d + rr[0]->h);
-        uint32_t off[2], len[2];
-        for (int m = 0; m < 2; m++) {
+        uint32_t off[2] = { 0, 0 }, len[2] = { 0, 0 };
+        for (int m = 0; m < nm; m++) {
             if (e[m]->len >> 31) die("raw input contains the read name %.*s twice", (int)(rr[m]->tl < 200 ? rr[m]->tl : 200), bb[m]->d + rr[m]->h);
             len[m] = e[m]->len;
             long o = find_offset(bb[m], rr[m], len[m], e[m]->crc);
@@ -135,8 +139,8 @@ int cmd_derive(int argc, char **argv) {
     buf_free(&tmp);
     if (B.n_kept != L[0].n) {
         uint64_t miss = L[0].n - B.n_kept;
-        die("%llu cleaned pairs were not found in the raw input; reads are matched by name, so the cleaning tool "
-            "must keep the original read names (no renaming)%s", (unsigned long long)miss,
+        die("%llu cleaned %s were not found in the raw input; reads are matched by name, so the cleaning tool "
+            "must keep the original read names (no renaming)%s", (unsigned long long)miss, nm == 1 ? "reads" : "pairs",
             style == STYLE_TOKEN ? "; if the raw headers contain spaces and the cleaned names contain '.', try --name-style kneaddata" : "");
     }
     char *raw = rawfiles_tsv(&P, want_md5);
@@ -145,16 +149,15 @@ int cmd_derive(int argc, char **argv) {
     FILE *sf = stats ? fopen(stats, "w") : quiet ? NULL : stderr;
     if (stats && !sf) die("cannot write %s", stats);
     if (sf) {
-        fprintf(sf, "{\"command\": \"derive\", \"pairs_raw\": %llu, \"pairs_kept\": %llu, \"trimmed_r1\": %llu, "
+        fprintf(sf, "{\"command\": \"derive\", \"layout\": \"%s\", \"pairs_raw\": %llu, \"pairs_kept\": %llu, \"trimmed_r1\": %llu, "
                     "\"trimmed_r2\": %llu, \"five_prime_trimming\": %s, \"mask_bytes\": %llu}\n",
-                (unsigned long long)B.n_raw, (unsigned long long)B.n_kept, (unsigned long long)B.n_trimmed[0],
+                nm == 1 ? "single" : "paired", (unsigned long long)B.n_raw, (unsigned long long)B.n_kept, (unsigned long long)B.n_trimmed[0],
                 (unsigned long long)B.n_trimmed[1], B.any5[0] || B.any5[1] ? "true" : "false",
                 (unsigned long long)bytes);
         if (sf != stderr && fclose(sf)) die("cannot write %s", stats);
     }
     mb_free(&B);
-    ht_free(&L[0].t);
-    ht_free(&L[1].t);
+    for (int m = 0; m < nm; m++) ht_free(&L[m].t);
     free(raw);
     free(metatxt);
     return 0;

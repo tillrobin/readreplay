@@ -46,17 +46,20 @@ void size_check(const mask_t *M, const char *spec1, const char *spec2) {
     rawent_t *v;
     int nv = parse_rawfiles(M->rawfiles, &v);
     const char *spec[2] = { spec1, spec2 };
-    for (int m = 0; m < 2; m++) {
+    int nm = spec2 ? 2 : 1;
+    for (int m = 0; m < nm; m++) {
         if (!single_open_check(spec[m])) { free(v); return; }   /* pipes etc.: sizes unknown */
     }
-    for (int m = 0; m < 2; m++) {
+    for (int m = 0; m < nm; m++) {
         char **files;
         int nf;
         split_spec(spec[m], &files, &nf);
         int expect = 0;
         for (int j = 0; j < nv; j++) if (v[j].mate == m + 1) expect++;
-        if (expect != nf)
+        if (expect != nf) {
+            if (nm == 1) die("mask records %d file(s) but %d were given (use --no-size-check to override)", expect, nf);
             die("mask records %d file(s) for R%d but %d were given (use --no-size-check to override)", expect, m + 1, nf);
+        }
         for (int i = 0; i < nf; i++) {
             struct stat st;
             stat(files[i], &st);
@@ -66,6 +69,9 @@ void size_check(const mask_t *M, const char *spec1, const char *spec2) {
                     int other = 0;
                     for (int k = 0; k < nv; k++)
                         if (v[k].mate != m + 1 && v[k].size == (unsigned long long)st.st_size) other = 1;
+                    if (nm == 1)
+                        die("file %s has %llu bytes, mask expects %llu (use --no-size-check to override)", files[i],
+                            (unsigned long long)st.st_size, v[j].size);
                     die("R%d file %s has %llu bytes, mask expects %llu%s (use --no-size-check to override)", m + 1,
                         files[i], (unsigned long long)st.st_size, v[j].size,
                         other ? "; its size matches the other mate - are R1 and R2 swapped?" : "");
@@ -82,7 +88,7 @@ static void md5_check(const mask_t *M, pairs_t *P) {
     if (!M->rawfiles) die("mask has no record of the raw files; cannot check MD5");
     rawent_t *v;
     int nv = parse_rawfiles(M->rawfiles, &v), checked = 0;
-    for (int m = 0; m < 2; m++) {
+    for (int m = 0; m < P->nm; m++) {
         for (int i = 0; i < P->r[m].nfiles; i++) {
             for (int j = 0; j < nv; j++) {
                 if (v[j].mate != m + 1 || v[j].index != i + 1) continue;
@@ -121,10 +127,11 @@ static int run(int argc, char **argv, int verify) {
     const char *o0 = NULL, *o1 = NULL, *o2 = NULL, *stats = NULL;
     int names = NAMES_KNEADDATA, trim = 1, sizechk = 1, want_md5 = verify, quiet = 0, set = SET_CLEAN, c;
     const char *usage = verify
-        ? "usage: readreplay verify [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
+        ? "usage: readreplay verify [--no-size-check] [--stats FILE] [-q] MASK R1 R2   (single-end: MASK READS)\n"
           "  checks the clean set and, if recorded, the dehosted set in one pass."
         : "usage: readreplay apply [-o OUT | -1 OUT1 -2 OUT2] [--reads clean|dehosted] [--no-trim]\n"
           "                        [--names kneaddata|plain|core] [--md5] [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
+          "       readreplay apply [-o OUT] [options] MASK READS   (single-end mask; MASK '-' passes reads unchanged)\n"
           "  --reads clean     trimmed and host removed (default)\n"
           "  --reads dehosted  host removed, not trimmed: every raw pair not classed as host, at full length,\n"
           "                    including pairs the trimmer removed (masks from readreplay-clean 0.2 or later)\n"
@@ -149,12 +156,14 @@ static int run(int argc, char **argv, int verify) {
             default: die("%s", usage);
         }
     }
-    if (argc - optind != 3) die("%s", usage);
+    int nargs = argc - optind;
+    if (nargs != 2 && nargs != 3) die("%s", usage);
     if (o0 && o1) die("-o and -1/-2 are mutually exclusive");
     if (!!o1 != !!o2) die("-1 and -2 must be given together");
     if (!trim && set != SET_CLEAN) die("--no-trim only applies to --reads clean (the dehosted set is untrimmed already)");
-    const char *mpath = argv[optind], *spec1 = argv[optind + 1], *spec2 = argv[optind + 2];
-    if (!strcmp(spec1, spec2)) die("R1 and R2 are the same file");
+    const char *mpath = argv[optind], *spec1 = argv[optind + 1], *spec2 = nargs == 3 ? argv[optind + 2] : NULL;
+    if (spec2 && !strcmp(spec1, spec2)) die("R1 and R2 are the same file");
+    if (!spec2 && o1) die("-1/-2 write pairs; single-end reads are written with -o (default stdout)");
 
     int all = !strcmp(mpath, "-");
     mask_t M;
@@ -166,6 +175,8 @@ static int run(int argc, char **argv, int verify) {
         want_md5 = 0;
     } else {
         mask_read(mpath, &M);
+        if (M.single && spec2) die("%s is a single-end mask: give one raw input (MASK READS), not R1 and R2", mpath);
+        if (!M.single && !spec2) die("%s is a paired-end mask: give R1 and R2", mpath);
         require_set(&M, set, mpath);
         if (sizechk) size_check(&M, spec1, spec2);
     }
@@ -182,17 +193,18 @@ static int run(int argc, char **argv, int verify) {
     const block_t *b1, *b2;
     const rec_t *r1, *r2;
     uint64_t k = 0, j = 0, nout = 0, bases_in = 0, bases[2] = { 0, 0 };
+    const int nm = P.nm;
     while (pairs_next(&P, &b1, &r1, &b2, &r2)) {
         uint64_t i = P.n - 1;
-        bases_in += r1->sl + r2->sl;
+        bases_in += r1->sl + (r2 ? r2->sl : 0);
         if (all) {
-            writer_pair(&W, b1, r1, 0, r1->sl, b2, r2, 0, r2->sl);
+            writer_pair(&W, b1, r1, 0, r1->sl, b2, r2, 0, r2 ? r2->sl : 0);
             bases[0] += r1->sl;
-            bases[1] += r2->sl;
+            bases[1] += r2 ? r2->sl : 0;
             nout++;
             continue;
         }
-        if (i >= M.n_raw) die("raw input has more pairs than the mask records (%llu); wrong files?", (unsigned long long)M.n_raw);
+        if (i >= M.n_raw) die("raw input has more %s than the mask records (%llu); wrong files?", nm == 1 ? "reads" : "pairs", (unsigned long long)M.n_raw);
         const block_t *bb[2] = { b1, b2 };
         const rec_t *rr[2] = { r1, r2 };
         int kept = bit_get(M.keep, i), is_host = 0;
@@ -200,13 +212,15 @@ static int run(int argc, char **argv, int verify) {
             if (M.host) is_host = bit_get(M.host, j);
             j++;
         }
-        uint32_t to[2] = { 0, 0 }, tl[2] = { r1->sl, r2->sl };   /* trimmed coordinates of a kept pair */
+        uint32_t to[2] = { 0, 0 }, tl[2] = { r1->sl, r2 ? r2->sl : 0 };   /* trimmed coordinates of a kept pair */
         if (kept) {
-            for (int m = 0; m < 2; m++) {
+            for (int m = 0; m < nm; m++) {
                 uint64_t a = M.t5[m] ? M.t5[m][k] : 0, z = M.t3[m] ? M.t3[m][k] : 0;
-                if (a + z > tl[m])
+                if (a + z > tl[m]) {
+                    if (nm == 1) die("trim lengths exceed the read length at read %llu; raw files do not match the mask", (unsigned long long)i + 1);
                     die("trim lengths exceed the R%d read length at pair %llu; raw files do not match the mask",
                         m + 1, (unsigned long long)i + 1);
+                }
                 to[m] = (uint32_t)a;
                 tl[m] -= (uint32_t)(a + z);
                 rrsum_add(&acc_clean, m, bb[m]->d + rr[m]->s + to[m], bb[m]->d + rr[m]->q + to[m], tl[m]);
@@ -215,14 +229,14 @@ static int run(int argc, char **argv, int verify) {
             k++;
         }
         if (want_dh && !is_host) {
-            for (int m = 0; m < 2; m++) rrsum_add(&acc_dh, m, bb[m]->d + rr[m]->s, bb[m]->d + rr[m]->q, rr[m]->sl);
+            for (int m = 0; m < nm; m++) rrsum_add(&acc_dh, m, bb[m]->d + rr[m]->s, bb[m]->d + rr[m]->q, rr[m]->sl);
             acc_dh.pairs++;
         }
         if (verify) continue;
         int member = set == SET_CLEAN ? kept : !is_host;
         if (!member) continue;
         int full = set != SET_CLEAN || !trim;
-        uint32_t o[2] = { full ? 0 : to[0], full ? 0 : to[1] }, l[2] = { full ? r1->sl : tl[0], full ? r2->sl : tl[1] };
+        uint32_t o[2] = { full ? 0 : to[0], full ? 0 : to[1] }, l[2] = { full ? r1->sl : tl[0], full ? (r2 ? r2->sl : 0) : tl[1] };
         writer_pair(&W, b1, r1, o[0], l[0], b2, r2, o[1], l[1]);
         bases[0] += l[0];
         bases[1] += l[1];
@@ -234,8 +248,8 @@ static int run(int argc, char **argv, int verify) {
     const char *checksum = "not checked";
     if (!all) {
         if (P.n != M.n_raw)
-            die("raw input has %llu pairs, the mask records %llu; wrong or truncated files?",
-                (unsigned long long)P.n, (unsigned long long)M.n_raw);
+            die("raw input has %llu %s, the mask records %llu; wrong or truncated files?", (unsigned long long)P.n,
+                nm == 1 ? "reads" : "pairs", (unsigned long long)M.n_raw);
         if (k != M.n_kept || j != M.n_raw - M.n_kept) die("internal: kept %llu, mask says %llu", (unsigned long long)k, (unsigned long long)M.n_kept);
         if (acc_clean.bases[0] != M.bases[0] || acc_clean.bases[1] != M.bases[1] || acc_clean.dseq[0] != M.dseq[0] ||
             acc_clean.dseq[1] != M.dseq[1] || acc_clean.dqual[0] != M.dqual[0] || acc_clean.dqual[1] != M.dqual[1])
@@ -260,15 +274,15 @@ static int run(int argc, char **argv, int verify) {
     }
     if (sf) {
         if (verify)
-            fprintf(sf, "{\"command\": \"verify\", \"pairs_raw\": %llu, \"bases_raw\": %llu, \"sets_checked\": [\"clean\"%s], "
+            fprintf(sf, "{\"command\": \"verify\", \"layout\": \"%s\", \"pairs_raw\": %llu, \"bases_raw\": %llu, \"sets_checked\": [\"clean\"%s], "
                         "\"pairs_out\": %llu, \"bases_out\": %llu, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
-                    (unsigned long long)P.n, (unsigned long long)bases_in, want_dh ? ", \"dehosted\"" : "",
+                    nm == 1 ? "single" : "paired", (unsigned long long)P.n, (unsigned long long)bases_in, want_dh ? ", \"dehosted\"" : "",
                     (unsigned long long)acc_clean.pairs, (unsigned long long)(acc_clean.bases[0] + acc_clean.bases[1]),
                     checksum, want_md5 ? "ok" : "not checked");
         else
-            fprintf(sf, "{\"command\": \"apply\", \"reads\": \"%s\", \"pairs_raw\": %llu, \"pairs_out\": %llu, \"bases_raw\": %llu, "
+            fprintf(sf, "{\"command\": \"apply\", \"layout\": \"%s\", \"reads\": \"%s\", \"pairs_raw\": %llu, \"pairs_out\": %llu, \"bases_raw\": %llu, "
                         "\"bases_out\": %llu, \"trimmed\": %s, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
-                    all ? "all" : SET_NAME[set], (unsigned long long)P.n, (unsigned long long)nout,
+                    nm == 1 ? "single" : "paired", all ? "all" : SET_NAME[set], (unsigned long long)P.n, (unsigned long long)nout,
                     (unsigned long long)bases_in, (unsigned long long)(bases[0] + bases[1]),
                     !all && trim && set == SET_CLEAN ? "true" : "false", checksum, want_md5 ? "ok" : "not checked");
         if (sf != stderr && fclose(sf)) die("cannot write %s", stats);

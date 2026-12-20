@@ -117,6 +117,11 @@ static inline void put_rec(out_t *o, const block_t *b, const rec_t *r, uint32_t 
 void writer_pair(writer_t *W, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
                  const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2) {
     if (!W->active) return;
+    if (!b2) {   /* single-end record */
+        if (W->split) die("internal: single-end record for split output");
+        put_rec(&W->o1, b1, r1, o1, l1, 1, W->names);
+        return;
+    }
     if (W->split) {
         put_rec(&W->o1, b1, r1, o1, l1, 1, W->names);
         put_rec(&W->o2, b2, r2, o2, l2, 2, W->names);

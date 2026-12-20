@@ -105,16 +105,17 @@ int cmd_from_sam(int argc, char **argv) {
         { "names", required_argument, 0, 'N' },  { "meta", required_argument, 0, 'm' },
         { "no-md5", no_argument, 0, 'M' },       { "stats", required_argument, 0, 's' },
         { "quiet", no_argument, 0, 'q' },        { "no-dehosted", no_argument, 0, 'X' },
-        { "help", no_argument, 0, 'h' },         { 0, 0, 0, 0 } };
+        { "single", no_argument, 0, 'U' },       { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 } };
     const char *usage =
         "usage: readreplay from-sam -o MASK [--emit OUT | -1 OUT1 -2 OUT2] [--names STYLE]\n"
         "                           [--meta JSON] [--no-md5] [--no-dehosted] [--stats FILE] [-q] RAW1 RAW2 [SAM]\n"
+        "       readreplay from-sam --single -o MASK [--emit OUT] [options] RAW [SAM]   (single-end reads)\n"
         "  SAM (default stdin): single-end alignment, made with --reorder, of the interleaved trimmed pairs,\n"
         "  as written by 'readreplay join-trimmed': pairs the trimmer removed follow at full length, named\n"
         "  name#Q/1, name#Q/2. When every raw pair is in the SAM, the mask also records the 'dehosted' set\n"
         "  (host removed, untrimmed); --no-dehosted leaves it out.";
     const char *out = NULL, *emit = NULL, *e1 = NULL, *e2 = NULL, *meta = NULL, *stats = NULL;
-    int names = NAMES_KNEADDATA, want_md5 = 1, quiet = 0, dh = 1, c;
+    int names = NAMES_KNEADDATA, want_md5 = 1, quiet = 0, dh = 1, single = 0, c;
     while ((c = getopt_long(argc, argv, "o:1:2:qh", lo, NULL)) != -1) {
         switch (c) {
             case 'o': out = optarg; break;
@@ -127,15 +128,19 @@ int cmd_from_sam(int argc, char **argv) {
             case 's': stats = optarg; break;
             case 'q': quiet = 1; break;
             case 'X': dh = 0; break;
+            case 'U': single = 1; break;
             case 'h': puts(usage); return 0;
             default: die("%s", usage);
         }
     }
     int nargs = argc - optind;
-    if ((nargs != 2 && nargs != 3) || !out) die("%s", usage);
+    const int nm = single ? 1 : 2;
+    if (nargs != nm && nargs != nm + 1) die("%s", usage);
+    if (!out) die("%s", usage);
     if (emit && e1) die("--emit and -1/-2 are mutually exclusive");
     if (!!e1 != !!e2) die("-1 and -2 must be given together");
-    const char *samp = nargs == 3 ? argv[optind + 2] : "-";
+    if (single && e1) die("-1/-2 write pairs; with --single use --emit");
+    const char *samp = nargs == nm + 1 ? argv[optind + nm] : "-";
     FILE *sf_in = strcmp(samp, "-") ? fopen(samp, "r") : stdin;
     if (!sf_in) die("cannot open %s: %s", samp, strerror(errno));
     setvbuf(sf_in, NULL, _IOFBF, 4u << 20);
@@ -146,9 +151,10 @@ int cmd_from_sam(int argc, char **argv) {
     writer_open(&W, emit, e1, e2, names, emit || e1);
     mbuild_t B;
     mb_init(&B);
+    B.single = single;
     if (dh) mb_dehosted(&B);
     pairs_t P;
-    pairs_open(&P, argv[optind], argv[optind + 1], want_md5);
+    pairs_open(&P, argv[optind], single ? NULL : argv[optind + 1], want_md5);
 
     char *line[2] = { NULL, NULL };
     size_t cap[2] = { 0, 0 };
@@ -157,13 +163,11 @@ int cmd_from_sam(int argc, char **argv) {
     const block_t *bb[2] = { NULL, NULL };
     const rec_t *rr[2] = { NULL, NULL };
     for (;;) {
-        if (!sam_next_pair(sf_in, line, cap, s, &lineno)) break;
+        if (single ? !sam_next(sf_in, &line[0], &cap[0], &s[0], &lineno) : !sam_next_pair(sf_in, line, cap, s, &lineno)) break;
         /* name#Q: a pair the trimmer removed, aligned at full length (join-trimmed) */
         int scr = s[0].core >= 2 && s[0].name[s[0].core - 2] == '#' && s[0].name[s[0].core - 1] == 'Q';
-        if (scr) {
-            s[0].core -= 2;
-            s[1].core -= 2;
-        }
+        if (scr)
+            for (int m = 0; m < nm; m++) s[m].core -= 2;
         /* advance through raw pairs; those skipped were removed by the trimmer */
         for (;;) {
             if (!pairs_next(&P, &bb[0], &rr[0], &bb[1], &rr[1]))
@@ -173,12 +177,12 @@ int cmd_from_sam(int argc, char **argv) {
             mb_drop(&B);
         }
         if (scr) {
-            for (int m = 0; m < 2; m++)
+            for (int m = 0; m < nm; m++)
                 if (s[m].len != rr[m]->sl || memcmp(s[m].seq, bb[m]->d + rr[m]->s, s[m].len) ||
                     memcmp(s[m].qual, bb[m]->d + rr[m]->q, s[m].len))
                     die("R%d read %s in the SAM is marked as removed by trimming (#Q) but is not the full-length raw read",
                         m + 1, s[m].name);
-            int is_host = !((s[0].flag & 4) && (s[1].flag & 4));
+            int is_host = !((s[0].flag & 4) && (single || (s[1].flag & 4)));
             scr_pairs++;
             if (is_host) scr_host++;
             if (!dh) {
@@ -187,20 +191,20 @@ int cmd_from_sam(int argc, char **argv) {
             }
             mb_screened(&B, is_host);
             if (!is_host) {
-                for (int m = 0; m < 2; m++) rrsum_add(&B.sum_dehosted, m, bb[m]->d + rr[m]->s, bb[m]->d + rr[m]->q, rr[m]->sl);
+                for (int m = 0; m < nm; m++) rrsum_add(&B.sum_dehosted, m, bb[m]->d + rr[m]->s, bb[m]->d + rr[m]->q, rr[m]->sl);
                 B.sum_dehosted.pairs++;
             }
             continue;
         }
         sam_pairs++;
-        int keep = (s[0].flag & 4) && (s[1].flag & 4);
+        int keep = (s[0].flag & 4) && (single || (s[1].flag & 4));
         if (!keep) {
             host_pairs++;
             mb_host(&B);
             continue;
         }
-        uint32_t off[2], len[2];
-        for (int m = 0; m < 2; m++) {
+        uint32_t off[2] = { 0, 0 }, len[2] = { 0, 0 };
+        for (int m = 0; m < nm; m++) {
             long o = find_exact(bb[m], rr[m], s[m].seq, s[m].qual, s[m].len);
             if (o < 0)
                 die("R%d read %s in the SAM is not an unmodified substring of the raw read "
@@ -210,7 +214,7 @@ int cmd_from_sam(int argc, char **argv) {
         }
         mb_keep(&B, bb[0], rr[0], off[0], len[0], bb[1], rr[1], off[1], len[1]);
         if (dh) {   /* kept pairs belong to the dehosted set too, at full length */
-            for (int m = 0; m < 2; m++) rrsum_add(&B.sum_dehosted, m, bb[m]->d + rr[m]->s, bb[m]->d + rr[m]->q, rr[m]->sl);
+            for (int m = 0; m < nm; m++) rrsum_add(&B.sum_dehosted, m, bb[m]->d + rr[m]->s, bb[m]->d + rr[m]->q, rr[m]->sl);
             B.sum_dehosted.pairs++;
         }
         writer_pair(&W, bb[0], rr[0], off[0], len[0], bb[1], rr[1], off[1], len[1]);
@@ -233,10 +237,10 @@ int cmd_from_sam(int argc, char **argv) {
     FILE *sf = stats ? fopen(stats, "w") : quiet ? NULL : stderr;
     if (stats && !sf) die("cannot write %s", stats);
     if (sf) {
-        fprintf(sf, "{\"command\": \"from-sam\", \"pairs_raw\": %llu, \"pairs_after_trimming\": %llu, "
+        fprintf(sf, "{\"command\": \"from-sam\", \"layout\": \"%s\", \"pairs_raw\": %llu, \"pairs_after_trimming\": %llu, "
                     "\"pairs_host\": %llu, \"pairs_kept\": %llu, \"trimmed_r1\": %llu, \"trimmed_r2\": %llu, "
                     "\"five_prime_trimming\": %s, \"bases_kept\": %llu, \"pairs_screened_untrimmed\": %llu, \"pairs_screened_host\": %llu, \"dehosted\": %s, \"mask_bytes\": %llu}\n",
-                (unsigned long long)B.n_raw, (unsigned long long)sam_pairs, (unsigned long long)host_pairs,
+                single ? "single" : "paired", (unsigned long long)B.n_raw, (unsigned long long)sam_pairs, (unsigned long long)host_pairs,
                 (unsigned long long)B.n_kept, (unsigned long long)B.n_trimmed[0], (unsigned long long)B.n_trimmed[1],
                 B.any5[0] || B.any5[1] ? "true" : "false",
                 (unsigned long long)(B.bases[0] + B.bases[1]), (unsigned long long)scr_pairs, (unsigned long long)scr_host,

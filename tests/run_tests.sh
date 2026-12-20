@@ -181,6 +181,58 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     else
         skip "KneadData not installed: equivalence test"
     fi
+    # ---------- single-end reads ----------
+    expect_ok "readreplay-clean -U (single-end)" readreplay-clean -U "$R1" -x host -o se.rrm -t 2 --emit se_e.fq --stats se.json
+    readreplay info se.rrm > se_info.json
+    grep -q '"layout": "single"' se_info.json && grep -q '"read_sets": \["clean", "dehosted"\]' se_info.json \
+        && ok "single-end mask: layout single, clean and dehosted sets" || bad "single-end mask info"
+    expect_ok "single-end apply" readreplay apply -q -o se_a.fq se.rrm "$R1"
+    same "single-end apply == first-run output" se_a.fq se_e.fq
+    expect_ok "single-end verify (checksums + MD5)" readreplay verify -q se.rrm "$R1"
+    expect_ok "single-end apply --reads dehosted" readreplay apply -q --reads dehosted --names core -o se_dh.fq se.rrm "$R1"
+    awk 'NR%4==1{print substr($1,2)}' se_dh.fq | sort > se_dh_names
+    cmp -s se_dh_names x_microbe && ok "single-end dehosted set == the non-host reads (ground truth)" \
+        || bad "single-end dehosted: $(comm -3 se_dh_names x_microbe | wc -l) reads differ from the ground truth"
+    readreplay apply -q --names core -o se_raw.fq - "$R1"
+    python3 - se_dh.fq se_raw.fq <<'PYEOF' && ok "single-end dehosted reads are the untrimmed raw reads" || bad "single-end dehosted reads are not full length"
+import sys
+def recs(p):
+    L = open(p).read().split("\n")
+    return {L[i][1:].split()[0]: (L[i + 1], L[i + 3]) for i in range(0, len(L) - 3, 4)}
+d, r = recs(sys.argv[1]), recs(sys.argv[2])
+sys.exit(0 if d and all(r[k] == v for k, v in d.items()) else 1)
+PYEOF
+    expect_ok "single-end derive from the cleaned reads" readreplay derive -q -o se_d.rrm "$R1" se_e.fq
+    [ "$(readreplay info se_d.rrm | grep -o '"checksum": "[0-9a-f]*"')" = "$(grep -o '"checksum": "[0-9a-f]*"' se_info.json)" ] \
+        && ok "single-end derive: same checksum as the first run" || bad "single-end derive checksum differs"
+    expect_ok "readreplay-clean -U --no-dehosted" readreplay-clean -U "$R1" -x host -o se_nodh.rrm -t 2 --no-dehosted
+    readreplay info se_nodh.rrm | grep -q '"read_sets": \["clean"\]' && \
+        [ "$(readreplay info se_nodh.rrm | grep -o '"checksum": "[0-9a-f]*"')" = "$(grep -o '"checksum": "[0-9a-f]*"' se_info.json)" ] \
+        && ok "single-end --no-dehosted: clean set only, same checksum" || bad "single-end --no-dehosted"
+    expect_fail "single-end mask with R1 and R2 is refused" "single-end mask" readreplay apply -q -o x.fq se.rrm "$R1" "$R2"
+    expect_fail "paired mask with one input is refused" "paired-end mask" readreplay apply -q -o x.fq s.rrm "$R1"
+    expect_fail "single-end mask on the wrong reads (R2) is refused" "checksum|bytes|files" readreplay apply -q -o x.fq se.rrm "$R2"
+    expect_fail "-1/-2 with a single-end mask is refused" "single-end" readreplay apply -q -1 x1.fq -2 x2.fq se.rrm "$R1"
+    if [ -x "${RR_OLD:-}" ]; then
+        expect_fail "an older readreplay refuses single-end masks (unknown required section)" "unknown required section" \
+            "$RR_OLD" apply -q -o x.fq se.rrm "$R1" "$R2"
+    fi
+    if command -v kneaddata >/dev/null; then
+        kv=$(kneaddata --version 2>&1 | awk '{print $NF}' | tail -1)
+        # headers without spaces work with every KneadData 0.12; raw Casava headers only from 0.12.1 on
+        for inp in kin_1.fq kraw_1.fq; do
+            [ "$inp" = kraw_1.fq ] && { [ "$kv" = v0.12.0 ] && continue; [ -s kraw_1.fq ] || zcat "${K1[@]}" > kraw_1.fq; }
+            o=kdse_${inp%.fq}
+            if kneaddata --unpaired "$inp" --reference-db host --output "$o" --output-prefix "$o" \
+                 --threads 2 --bypass-trf ${tdir:+--trimmomatic "$tdir"} > "$o.log" 2>&1; then
+                [ "$(sort "$o/$o.fastq" | md5sum)" = "$(sort se_e.fq | md5sum)" ] \
+                    && ok "KneadData $kv single-end ($inp) == readreplay -U, names included (sorted md5)" \
+                    || bad "KneadData $kv single-end ($inp) differs"
+            else
+                bad "KneadData single-end run failed (see $W/$o.log)"
+            fi
+        done
+    fi
     # ---------- masks from other host-removal tools (derive) ----------
     IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
     zcat "${L1[@]}" > o_raw_1.fq; zcat "${L2[@]}" > o_raw_2.fq

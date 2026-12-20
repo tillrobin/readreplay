@@ -14,25 +14,31 @@
 int cmd_join_trimmed(int argc, char **argv) {
     static struct option lo[] = {
         { "output", required_argument, 0, 'o' }, { "stats", required_argument, 0, 's' },
-        { "quiet", no_argument, 0, 'q' },        { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 } };
+        { "quiet", no_argument, 0, 'q' },        { "single", no_argument, 0, 'U' },
+        { "help", no_argument, 0, 'h' },         { 0, 0, 0, 0 } };
     const char *usage =
         "usage: readreplay join-trimmed [-o OUT] [--stats FILE] [-q] RAW1 RAW2 TRIM1 TRIM2\n"
+        "       readreplay join-trimmed --single [-o OUT] [--stats FILE] [-q] RAW TRIM\n"
         "  interleaves the trimmed pairs and, at full length and named name#Q/1, name#Q/2, the raw pairs\n"
         "  the trimmer removed, in raw order (OUT default stdout; used by readreplay-clean).";
     const char *out = NULL, *stats = NULL;
-    int quiet = 0, c;
+    int quiet = 0, single = 0, c;
     while ((c = getopt_long(argc, argv, "o:qh", lo, NULL)) != -1) {
         switch (c) {
             case 'o': out = optarg; break;
             case 's': stats = optarg; break;
             case 'q': quiet = 1; break;
+            case 'U': single = 1; break;
             case 'h': puts(usage); return 0;
             default: die("%s", usage);
         }
     }
-    if (argc - optind != 4) die("%s", usage);
-    const char *raw1 = argv[optind], *raw2 = argv[optind + 1], *t1 = argv[optind + 2], *t2 = argv[optind + 3];
-    if (!strcmp(raw1, raw2) || !strcmp(t1, t2)) die("R1 and R2 are the same file");
+    const int nm = single ? 1 : 2;
+    if (argc - optind != 2 * nm) die("%s", usage);
+    const char *raw1 = argv[optind], *raw2 = single ? NULL : argv[optind + 1];
+    const char *t1 = argv[optind + nm], *t2 = single ? NULL : argv[optind + 3];
+    if (!single && (!strcmp(raw1, raw2) || !strcmp(t1, t2))) die("R1 and R2 are the same file");
+    if (!strcmp(raw1, t1)) die("raw and trimmed input are the same file");
 
     writer_t W;
     writer_open(&W, out ? out : "-", NULL, NULL, NAMES_KNEADDATA, 1);
@@ -51,14 +57,14 @@ int cmd_join_trimmed(int argc, char **argv) {
             size_t tk = name_core_len(tb[0]->d + tr[0]->h, tr[0]->tl);
             if (tk == rk && !memcmp(tb[0]->d + tr[0]->h, rb[0]->d + rr[0]->h, rk)) {
                 W.names = NAMES_KNEADDATA;
-                writer_pair(&W, tb[0], tr[0], 0, tr[0]->sl, tb[1], tr[1], 0, tr[1]->sl);
+                writer_pair(&W, tb[0], tr[0], 0, tr[0]->sl, tb[1], tr[1], 0, tr[1] ? tr[1]->sl : 0);
                 n_trim++;
                 have_t = pairs_next(&T, &tb[0], &tr[0], &tb[1], &tr[1]);
                 continue;
             }
         }
         W.names = NAMES_SCREEN;
-        writer_pair(&W, rb[0], rr[0], 0, rr[0]->sl, rb[1], rr[1], 0, rr[1]->sl);
+        writer_pair(&W, rb[0], rr[0], 0, rr[0]->sl, rb[1], rr[1], 0, rr[1] ? rr[1]->sl : 0);
         n_removed++;
     }
     if (have_t)

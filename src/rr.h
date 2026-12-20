@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RR_VERSION "0.2.0"
+#define RR_VERSION "0.3.0-dev"
 #define RR_FORMAT_VERSION 1u
 
 /* ---------------- util.c ---------------- */
@@ -79,11 +79,13 @@ block_t *reader_next(reader_t *R);          /* NULL at end of input */
 void reader_release(reader_t *R, block_t *b);
 void reader_join(reader_t *R);
 
-/* Lockstep iteration over read pairs with name check. */
+/* Lockstep iteration over read pairs with name check; with spec2 == NULL over single-end reads
+ * (nm = 1; pairs_next then returns b2 = r2 = NULL). */
 typedef struct {
     reader_t r[2];
     block_t *b[2];
     int i[2];
+    int nm;                                  /* mates per record: 2 = paired, 1 = single-end */
     uint64_t n;
 } pairs_t;
 void pairs_open(pairs_t *P, const char *spec1, const char *spec2, int want_md5);
@@ -110,7 +112,8 @@ typedef struct {
     out_t o1, o2; int split, active, names;
     FILE *f1, *f2;
 } writer_t;
-/* path1 == NULL: interleaved to path0 ("-" = stdout); otherwise split outputs. active=0: discard */
+/* path1 == NULL: interleaved to path0 ("-" = stdout); otherwise split outputs. active=0: discard.
+ * writer_pair with b2 == NULL writes one single-end record (to path0). */
 void writer_open(writer_t *W, const char *path0, const char *path1, const char *path2, int names, int active);
 void writer_pair(writer_t *W, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
                  const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2);
@@ -120,6 +123,7 @@ int parse_names(const char *s);
 /* ---------------- mask.c ---------------- */
 enum {
     SEC_KEEP = 1, SEC_TRIM3_R1 = 2, SEC_TRIM3_R2 = 3, SEC_TRIM5_R1 = 4, SEC_TRIM5_R2 = 5,
+    SEC_LAYOUT = 6,            /* required when present: 1 byte, 1 = single-end (absent = paired) */
     SEC_RAWFILES = 16, SEC_META = 17,
     /* optional extensions (bit 15 set: readers that do not know them skip them) */
     SEC_HOST = 0x8001,         /* one bit per pair that is not kept: 1 = host */
@@ -139,6 +143,7 @@ typedef struct { uint32_t id, crc; uint64_t raw_len, z_len; const uint8_t *z; } 
 typedef struct {
     uint64_t n_raw, n_kept, bases[2];
     uint32_t dseq[2], dqual[2];
+    int single;                              /* single-end mask (layout section); all *[1] fields are 0 */
     uint8_t *keep; size_t keep_len;          /* bitfield, LSB first */
     uint32_t *t3[2], *t5[2];                 /* per kept pair; NULL = all zero */
     char *rawfiles, *meta;                   /* NUL-terminated text or NULL */
@@ -161,6 +166,7 @@ typedef struct { buf_t b; uint8_t cur; uint64_t n; } bits_t;
 typedef struct {
     uint64_t n_raw, n_kept, bases[2];
     uint32_t dseq[2], dqual[2];
+    int single;                              /* single-end: mb_keep gets b2 == NULL */
     buf_t keep, t3[2], t5[2];
     uint8_t cur;
     int any5[2], any3[2];
@@ -187,7 +193,7 @@ void mb_host(mbuild_t *B);
 void mb_screened(mbuild_t *B, int is_host);
 
 void rrsum_encode(const rrsum_t *S, uint8_t out[RRSUM_BYTES]);
-/* apply.c: compare raw file count and sizes with the mask record */
+/* apply.c: compare raw file count and sizes with the mask record (spec2 NULL for single-end) */
 void size_check(const mask_t *M, const char *spec1, const char *spec2);
 
 char *rawfiles_tsv(pairs_t *P, int with_md5);

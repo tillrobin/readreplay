@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Single-end reads (local development, not released): `readreplay-clean -U READS` runs KneadData's
+  single-end mode (Trimmomatic SE with KneadData's single-end adapter settings, bowtie2 `-U`),
+  including the dehosted set; `apply`, `verify` and `derive` take one raw input for single-end
+  masks, and `from-sam` and `join-trimmed` take `--single`. New required mask section `layout`;
+  older readreplay versions refuse single-end masks, masks of read pairs are unchanged. Tests:
+  output identical to KneadData 0.12.0 and 0.12.4 (`--unpaired`), ground truth for the dehosted set.
 - `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
   set, refusal of a changed raw file); runs in CI and is part of the release archive.
 - README: gravlax and Cerberus under related work.

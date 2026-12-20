@@ -120,7 +120,8 @@ void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint3
     const block_t *b[2] = { b1, b2 };
     const rec_t *r[2] = { r1, r2 };
     uint32_t o[2] = { o1, o2 }, l[2] = { l1, l2 };
-    for (int m = 0; m < 2; m++) {
+    if (!!b2 == B->single) die("internal: %s record for a %s mask", b2 ? "paired" : "single-end", B->single ? "single-end" : "paired");
+    for (int m = 0; m < (b2 ? 2 : 1); m++) {
         if ((uint64_t)o[m] + l[m] > r[m]->sl) die("internal: trimmed read exceeds raw read");
         uint32_t t3 = r[m]->sl - o[m] - l[m];
         enc_trim(&B->t5[m], o[m]);
@@ -188,6 +189,13 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
     buf_t table = { 0 }, data = { 0 };
     uint32_t nsec = 0;
     add_section(&table, &data, SEC_KEEP, B->keep.d, B->keep.n, &nsec);
+    if (B->single) {
+        /* a required section: readers that do not know it (readreplay < 0.3) refuse the mask
+         * (readreplay 0.2 and older) instead of reading single-end records as pairs */
+        uint8_t lay = 1;
+        add_section(&table, &data, SEC_LAYOUT, &lay, 1, &nsec);
+        if (B->any3[1] || B->any5[1] || B->bases[1] || B->dseq[1] || B->dqual[1]) die("internal: R2 data in a single-end mask");
+    }
     if (B->any3[0]) add_section(&table, &data, SEC_TRIM3_R1, B->t3[0].d, B->t3[0].n, &nsec);
     if (B->any3[1]) add_section(&table, &data, SEC_TRIM3_R2, B->t3[1].d, B->t3[1].n, &nsec);
     if (B->any5[0]) add_section(&table, &data, SEC_TRIM5_R1, B->t5[0].d, B->t5[0].n, &nsec);
@@ -266,6 +274,7 @@ static const char *sec_name(uint32_t id) {
         case SEC_TRIM3_R2: return "trim3_r2";
         case SEC_TRIM5_R1: return "trim5_r1";
         case SEC_TRIM5_R2: return "trim5_r2";
+        case SEC_LAYOUT: return "layout";
         case SEC_RAWFILES: return "rawfiles";
         case SEC_META: return "meta";
         case SEC_HOST: return "host";
@@ -315,7 +324,7 @@ void mask_read(const char *path, mask_t *M) {
             if (M->secs[j].id == id) die("%s: duplicate section %s (%u)", path, sec_name(id), id);
         M->secs[M->nsecs++] = (secref_t){ id, crc, raw_len, zl, d + pos };
         if (sec_slot(id) >= 0) M->stored[sec_slot(id)] = zl;
-        int known = id == SEC_KEEP || (id >= SEC_TRIM3_R1 && id <= SEC_TRIM5_R2) || id == SEC_RAWFILES || id == SEC_META ||
+        int known = id == SEC_KEEP || (id >= SEC_TRIM3_R1 && id <= SEC_TRIM5_R2) || id == SEC_LAYOUT || id == SEC_RAWFILES || id == SEC_META ||
                     id == SEC_HOST || id == SEC_SUM_DEHOSTED;
         if (!known) {
             if (id & 0x8000u) { pos += zl; continue; }   /* optional section from a newer writer */
@@ -342,6 +351,10 @@ void mask_read(const char *path, mask_t *M) {
                 *slot = dec_trims(raw, (size_t)raw_len, M->n_kept, sec_name(id));
                 break;
             }
+            case SEC_LAYOUT:
+                if (raw_len != 1 || raw[0] != 1) die("%s: unknown read layout in the layout section", path);
+                M->single = 1;
+                break;
             case SEC_RAWFILES:
                 if (strlen((char *)raw) != raw_len) die("%s: rawfiles section contains NUL", path);
                 M->rawfiles = (char *)raw;
@@ -367,6 +380,9 @@ void mask_read(const char *path, mask_t *M) {
     }
     if (pos != fl) die("%s: %zu unexpected bytes at the end", path, fl - pos);
     if (!have_keep) die("%s: keep section missing", path);
+    if (M->single && (M->t3[1] || M->t5[1] || M->bases[1] || M->dseq[1] || M->dqual[1] ||
+                      (M->sum_dehosted.present && (M->sum_dehosted.bases[1] || M->sum_dehosted.dseq[1] || M->sum_dehosted.dqual[1]))))
+        die("%s: single-end mask with R2 data", path);
     uint64_t c = 0;
     for (size_t i = 0; i < M->keep_len; i++) c += (uint64_t)__builtin_popcount(M->keep[i]);
     if (M->n_raw & 7) {
@@ -408,7 +424,7 @@ char *rawfiles_tsv(pairs_t *P, int with_md5) {
     const char *hdr = "mate\tindex\tsize\tmd5\tname\n";
     buf_put(&b, hdr, strlen(hdr));
     char line[4096];
-    for (int m = 0; m < 2; m++) {
+    for (int m = 0; m < P->nm; m++) {
         reader_t *R = &P->r[m];
         for (int i = 0; i < R->nfiles; i++) {
             const char *nm = base_name(R->files[i].path);
