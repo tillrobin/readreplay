@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- Long-read first run (local development, not released): `readreplay-clean --ont` and `--hifi`
+  with `-U READS` (file, list or folder) and a minimap2 index of the host.
+  - `--ont`: chopper (min. length 1000, min. mean quality 10, one thread so the read order is
+    kept), then host removal as Hostile 2 does it for long reads: `minimap2 -a --secondary=no`
+    with a `map-ont` index; a read is removed when its primary alignment is mapped. `--hifi`: no
+    read filter, minimap2 `-x map-hifi`. Defaults from a literature check (nf-core/mag and
+    nf-core/taxprofiler: min. length 1000; Hostile; Hall & Coin 2024).
+  - Options `--min-length`, `--min-quality`, `--minimap2-options`, `--chopper`; long-read output
+    names default to `raw`. The reads chopper removes are aligned in the same minimap2 run, so
+    the dehosted set is recorded as for short reads. Sanity checks against chopper's and
+    minimap2's read counts.
+  - `from-sam` skips supplementary records (minimap2), refuses secondary ones.
+  - Tests: output identical to Hostile 2.0.2 on the chopper output and to chopper | minimap2 |
+    unmapped reads; dehosted set identical to the unmapped raw reads; `--hifi` identical to
+    minimap2 -x map-hifi | unmapped reads; failure cases (110 tests pass).
 - Long reads (local development, not released), as single-end masks without a format change:
   - `derive` finds the position of each cleaned read in its raw read with a rolling hash of its
     first 32 bases and quality values, and checks the CRC only there. Before, the CRC was

@@ -42,14 +42,17 @@ int sam_next(FILE *f, char **line, size_t *cap, samrec_t *s, uint64_t *lineno) {
         char *end;
         unsigned long fl = strtoul(fld[1], &end, 10);
         if (*end || fl > 0xffff) die("SAM line %llu: invalid FLAG", (unsigned long long)*lineno);
+        /* supplementary records (minimap2: further pieces of a long read) carry no new read; the
+         * read's primary record, which every read has exactly once, decides */
+        if (fl & 0x800) continue;
         s->flag = (unsigned)fl;
         s->seq = fld[9];
         s->qual = fld[10];
         s->len = strlen(s->seq);
         if (!strcmp(s->qual, "*")) die("SAM line %llu has no base qualities (QUAL '*')", (unsigned long long)*lineno);
         if (strlen(s->qual) != s->len) die("SAM line %llu: SEQ and QUAL lengths differ", (unsigned long long)*lineno);
-        if (s->flag & 0x900)
-            die("SAM contains secondary/supplementary alignments (line %llu); run bowtie2 without -k/-a",
+        if (s->flag & 0x100)
+            die("SAM contains secondary alignments (line %llu); run bowtie2 without -k/-a, minimap2 with --secondary=no",
                 (unsigned long long)*lineno);
         if (s->flag & 0x1)
             die("SAM line %llu is a paired-end alignment; align the interleaved reads as single-end (-U)",

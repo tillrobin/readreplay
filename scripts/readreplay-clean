@@ -14,19 +14,35 @@ $PROG $VERSION - clean read pairs like KneadData, store only a readreplay mask
 
 usage: $PROG -1 R1 -2 R2 -x HOST_INDEX -o SAMPLE.rrm [options]
        $PROG -U READS -x HOST_INDEX -o SAMPLE.rrm [options]      (single-end)
+       $PROG --ont|--hifi -U READS -x HOST.mmi -o SAMPLE.rrm [options]   (long reads)
 
 required:
   -1 FILE[;FILE...]    raw R1 (fastq or fastq.gz; several lanes joined with ';')
   -2 FILE[;FILE...]    raw R2, same order as R1
   -U FILE[;FILE...]    single-end reads instead of -1/-2 (KneadData single-end mode)
-  -x PREFIX            bowtie2 index of the host (and any other contaminant) genome
+                       Every input may also be a folder: its FASTQ files in natural order.
+  -x PREFIX            bowtie2 index of the host (and any other contaminant) genome;
+                       for long reads a minimap2 index (.mmi) or FASTA of the host
   -o FILE              mask to write (convention: .rrm)
+
+long reads (Nanopore, PacBio HiFi; each read is kept or removed whole, nothing is cut):
+  --ont                chopper (min. length 1000, min. mean quality 10; one thread, which keeps the
+                       read order), then host removal as Hostile does it: minimap2 -a --secondary=no
+                       with an index built with 'minimap2 -x map-ont -d host.mmi host.fa'; a read is
+                       removed when its primary alignment is mapped
+  --hifi               no read filter; host removal with minimap2 -x map-hifi (index built with
+                       'minimap2 -x map-hifi -d host.mmi host.fa'), same criterion
+  --min-length N       long reads: minimum length (--ont default 1000; 0 = no length filter)
+  --min-quality Q      long reads: minimum mean read quality (--ont default 10; 0 = none)
+  --minimap2-options "..."  further minimap2 options (default none)
+  --chopper CMD        command to run chopper (default 'chopper')
 
 optional:
   -t N                 threads for Trimmomatic and bowtie2 (default 4)
   --emit FILE          also write cleaned pairs, interleaved ('-' = stdout)
   --emit1 F --emit2 F  also write cleaned pairs to two files or named pipes (paired only)
-  --names STYLE        read names of emitted pairs: kneaddata (default), plain, core
+  --names STYLE        read names of emitted reads: kneaddata (default), plain, core, raw
+                       (long reads: default raw, the header line as in the raw file)
   --no-dehosted        do not record the 'dehosted' set (host removed, untrimmed). By default the
                        pairs the trimmer removes are aligned at full length in the same bowtie2 run,
                        so that 'readreplay apply --reads dehosted' can later write every non-host
@@ -54,6 +70,7 @@ killtree() {   # a process and everything it started (e.g. bowtie2 wrapper -> bo
 
 R1="" R2="" RU="" IDX="" OUT="" THREADS=4 EMIT="" EMIT1="" EMIT2="" NAMES=kneaddata SRC=NexteraPE
 ADAPTERS="" TRIM_OPTS="" BT2_OPTS="--very-sensitive-local" TRIMMO_CMD="" STATS="" LOGDIR="" TMPD="${TMPDIR:-/tmp}" EXT=1
+LR="" MINLEN_LR="" MINQ_LR="" MM2_OPTS="" CHOPPER_CMD=chopper NAMES_SET=0 SHORT_OPTS_SET=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -1) R1=$2; shift 2 ;;
@@ -65,14 +82,20 @@ while [ $# -gt 0 ]; do
         --emit) EMIT=$2; shift 2 ;;
         --emit1) EMIT1=$2; shift 2 ;;
         --emit2) EMIT2=$2; shift 2 ;;
-        --names) NAMES=$2; shift 2 ;;
+        --names) NAMES=$2; NAMES_SET=1; shift 2 ;;
+        --ont) [ -z "$LR" ] || [ "$LR" = ont ] || die "--ont and --hifi are mutually exclusive"; LR=ont; shift ;;
+        --hifi) [ -z "$LR" ] || [ "$LR" = hifi ] || die "--ont and --hifi are mutually exclusive"; LR=hifi; shift ;;
+        --min-length) MINLEN_LR=$2; shift 2 ;;
+        --min-quality) MINQ_LR=$2; shift 2 ;;
+        --minimap2-options) MM2_OPTS=$2; shift 2 ;;
+        --chopper) CHOPPER_CMD=$2; shift 2 ;;
         --no-dehosted) EXT=0; shift ;;
         --dehosted) EXT=1; shift ;;   # default; accepted for scripts written for 0.2 previews
-        --sequencer-source) SRC=$2; shift 2 ;;
-        --adapters) ADAPTERS=$2; shift 2 ;;
-        --trimmomatic-options) TRIM_OPTS=$2; shift 2 ;;
-        --bowtie2-options) BT2_OPTS=$2; shift 2 ;;
-        --trimmomatic) TRIMMO_CMD=$2; shift 2 ;;
+        --sequencer-source) SRC=$2; SHORT_OPTS_SET+=" --sequencer-source"; shift 2 ;;
+        --adapters) ADAPTERS=$2; SHORT_OPTS_SET+=" --adapters"; shift 2 ;;
+        --trimmomatic-options) TRIM_OPTS=$2; SHORT_OPTS_SET+=" --trimmomatic-options"; shift 2 ;;
+        --bowtie2-options) BT2_OPTS=$2; SHORT_OPTS_SET+=" --bowtie2-options"; shift 2 ;;
+        --trimmomatic) TRIMMO_CMD=$2; SHORT_OPTS_SET+=" --trimmomatic"; shift 2 ;;
         --stats) STATS=$2; shift 2 ;;
         --log-dir) LOGDIR=$2; shift 2 ;;
         --tmpdir) TMPD=$2; shift 2 ;;
@@ -93,9 +116,20 @@ fi
 [[ $THREADS =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive integer"
 [ -z "$EMIT" ] || [ -z "$EMIT1$EMIT2" ] || die "--emit and --emit1/--emit2 are mutually exclusive"
 [ -z "$EMIT1$EMIT2" ] || { [ -n "$EMIT1" ] && [ -n "$EMIT2" ]; } || die "--emit1 and --emit2 must be given together"
-case "$NAMES" in kneaddata|plain|core) ;; *) die "--names must be kneaddata, plain or core" ;; esac
+case "$NAMES" in kneaddata|plain|core|raw) ;; *) die "--names must be kneaddata, plain, core or raw" ;; esac
 command -v readreplay >/dev/null || die "readreplay not found in PATH"
-command -v bowtie2 >/dev/null || die "bowtie2 not found in PATH"
+if [ -n "$LR" ]; then
+    [ "$SE" -eq 1 ] || die "--$LR needs the reads as -U (long reads are single reads)"
+    [ -z "$SHORT_OPTS_SET" ] || die "not for long reads:$SHORT_OPTS_SET"
+    [ "$NAMES_SET" -eq 1 ] || NAMES=raw
+    if [ "$LR" = ont ]; then MINLEN_LR=${MINLEN_LR:-1000}; MINQ_LR=${MINQ_LR:-10}; else MINLEN_LR=${MINLEN_LR:-0}; MINQ_LR=${MINQ_LR:-0}; fi
+    [[ $MINLEN_LR =~ ^[0-9]+$ ]] || die "--min-length must be a whole number"
+    [[ $MINQ_LR =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--min-quality must be a number"
+    command -v minimap2 >/dev/null || die "minimap2 not found in PATH"
+else
+    [ -z "$MINLEN_LR$MINQ_LR$MM2_OPTS" ] || die "--min-length, --min-quality and --minimap2-options need --ont or --hifi"
+    command -v bowtie2 >/dev/null || die "bowtie2 not found in PATH"
+fi
 IFS=';' read -r -a F1 <<< "$R1"
 F2=()
 if [ "$SE" -eq 0 ]; then
@@ -103,8 +137,12 @@ if [ "$SE" -eq 0 ]; then
     [ "${#F1[@]}" -eq "${#F2[@]}" ] || die "R1 and R2 list different numbers of files"
     [ "$R1" != "$R2" ] || die "R1 and R2 are the same"
 fi
-for f in "${F1[@]}" "${F2[@]}"; do [ -r "$f" ] && [ -s "$f" ] || die "cannot read input file (or empty): $f"; done
-ls "$IDX".1.bt2 >/dev/null 2>&1 || ls "$IDX".1.bt2l >/dev/null 2>&1 || die "no bowtie2 index at $IDX (expected $IDX.1.bt2 or .1.bt2l)"
+for f in "${F1[@]}" "${F2[@]}"; do [ -r "$f" ] && [ -s "$f" ] || die "cannot read input file or folder (or empty): $f"; done
+if [ -n "$LR" ]; then
+    [ -f "$IDX" ] && [ -r "$IDX" ] && [ -s "$IDX" ] || die "-x: cannot read the minimap2 index or host FASTA $IDX"
+else
+    ls "$IDX".1.bt2 >/dev/null 2>&1 || ls "$IDX".1.bt2l >/dev/null 2>&1 || die "no bowtie2 index at $IDX (expected $IDX.1.bt2 or .1.bt2l)"
+fi
 OUTDIR=$(dirname -- "$OUT")
 [ -d "$OUTDIR" ] && [ -w "$OUTDIR" ] || die "output directory $OUTDIR does not exist or is not writable"
 [ -d "$TMPD" ] && [ -w "$TMPD" ] || die "temporary directory $TMPD is not writable"
@@ -112,6 +150,7 @@ LOGDIR=${LOGDIR:-$OUTDIR}
 mkdir -p "$LOGDIR" || die "cannot create log directory $LOGDIR"
 BASE=$(basename -- "$OUT"); BASE=${BASE%.rrm}
 
+if [ -z "$LR" ]; then
 # Trimmomatic command
 if [ -z "$TRIMMO_CMD" ]; then
     if command -v trimmomatic >/dev/null; then TRIMMO_CMD=trimmomatic
@@ -175,6 +214,27 @@ ADAPTER_MD5=""
 [ -n "$ADAPTERS" ] && ADAPTER_MD5=$(md5sum < "$ADAPTERS" | cut -c1-32)
 IDXFILE="$IDX.1.bt2"; [ -e "$IDXFILE" ] || IDXFILE="$IDX.1.bt2l"
 IDXSIZE=$(stat -c %s "$IDXFILE")
+else
+# long reads: chopper (only when a filter is set) and minimap2
+CHOPPER=()
+if [ "$MINLEN_LR" != 0 ] || [ "$MINQ_LR" != 0 ]; then
+    read -r -a CHOPPER <<< "$CHOPPER_CMD"
+    CHOPPER_VERSION=$( ("${CHOPPER[@]}" --version 2>/dev/null || true) | awk 'NR==1{print $NF}')
+    [ -n "$CHOPPER_VERSION" ] || die "cannot run chopper ($CHOPPER_CMD --version failed); install it or pass --chopper"
+fi
+MM2_VERSION=$(minimap2 --version 2>/dev/null || true)
+[ -n "$MM2_VERSION" ] || die "cannot run minimap2 --version"
+RR_VERSION=$(readreplay version | awk '{print $2}')
+read -r -a MM2_ARGS <<< "$MM2_OPTS"
+for a in "${MM2_ARGS[@]}"; do
+    case "$a" in -a|-o|-t|-d|--secondary*|-N|-p|--sam-hit-only|-c|--cs*|-Y|--split-prefix|-x|-k|-w|-H)
+        die "--minimap2-options must not contain $a (set by $PROG or by the index)" ;; esac
+done
+MM2_PRESET=(); [ "$LR" = hifi ] && MM2_PRESET=(-x map-hifi)
+MM2_DESC=$(echo -a --secondary=no "${MM2_PRESET[@]}" "${MM2_ARGS[@]}")
+IDXSIZE=$(stat -c %s "$IDX")
+case "$IDX" in *.mmi) ;; *) log "note: -x is not a .mmi index; minimap2 will index $IDX on every run (build one with: minimap2 ${MM2_PRESET[*]:--x map-ont} -d host.mmi $(basename -- "$IDX"))" ;; esac
+fi
 
 # ---------------- provenance recorded inside the mask ----------------
 W=$(mktemp -d "$TMPD/readreplay-clean.XXXXXX") || die "cannot create temporary directory in $TMPD"
@@ -188,6 +248,17 @@ trap cleanup EXIT
 trap 'die "interrupted"' INT TERM
 
 js() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1" 2>/dev/null || printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
+if [ -n "$LR" ]; then
+cat > "$W/meta.json" <<EOF
+{"pipeline": "readreplay-clean", "pipeline_version": $(js "$VERSION"), "preset": $(js "$LR"),
+ "compatible_with": $(js "$([ "$LR" = ont ] && echo "Hostile 2 host removal (minimap2 -a --secondary=no, map-ont index; read removed if its primary alignment is mapped), after chopper" || echo "Hostile-style host removal with minimap2 -x map-hifi")"),
+ "layout": "single",
+ "filtering": $([ "${#CHOPPER[@]}" -gt 0 ] && printf '{"tool": "chopper", "version": %s, "min_length": %s, "min_quality": %s, "threads": 1}' "$(js "$CHOPPER_VERSION")" "$MINLEN_LR" "$MINQ_LR" || echo null),
+ "host_removal": {"tool": "minimap2", "version": $(js "$MM2_VERSION"), "options": $(js "$MM2_DESC"),
+                  "index": $(js "$(basename -- "$IDX")"), "index_bytes": $IDXSIZE, "criterion": "primary alignment mapped", "pair_mode": "none"}$(
+ [ "$EXT" -eq 1 ] && [ "${#CHOPPER[@]}" -gt 0 ] && printf ',\n "dehosted": {"reads_removed_by_filtering": "aligned in the same minimap2 run (names with #Q)"}')}
+EOF
+else
 cat > "$W/meta.json" <<EOF
 {"pipeline": "readreplay-clean", "pipeline_version": $(js "$VERSION"),
  "compatible_with": "KneadData 0.12 (Trimmomatic, bowtie2 single-end, strict pair removal, no TRF)",
@@ -198,6 +269,7 @@ cat > "$W/meta.json" <<EOF
                   "index": $(js "$(basename -- "$IDX")"), "index_first_file_bytes": $IDXSIZE, "pair_mode": $(js "$([ "$SE" -eq 1 ] && echo none || echo strict)")}$(
  [ "$EXT" -eq 1 ] && printf ',\n "dehosted": {"pairs_removed_by_trimming": "aligned untrimmed in the same bowtie2 run (names with #Q); a pair is host if either mate aligned"}')}
 EOF
+fi
 
 # ---------------- streaming run ----------------
 # Five processes connected by named pipes. Each runs in the background with a known PID; a
@@ -207,8 +279,16 @@ mkfifo "$W/raw1" "$W/raw2" "$W/trim1" "$W/trim2" "$W/inter" "$W/sam"
 TLOG=$LOGDIR/$BASE.trimmomatic.log
 BLOG=$LOGDIR/$BASE.bowtie2.log
 SJSON=$W/stats.json
+if [ -n "$LR" ]; then
+    TLOG=$LOGDIR/$BASE.chopper.log
+    BLOG=$LOGDIR/$BASE.minimap2.log
+    : > "$TLOG"
+    [ "${#CHOPPER[@]}" -gt 0 ] && log "chopper $CHOPPER_VERSION: min. length $MINLEN_LR, min. mean quality $MINQ_LR (1 thread)"
+    log "minimap2 $MM2_VERSION: $MM2_DESC against $(basename -- "$IDX"), $THREADS threads"
+else
 log "Trimmomatic $TRIMMO_VERSION: $TRIM_OPTS"
 log "bowtie2 $BT2_VERSION: $BT2_OPTS against $(basename -- "$IDX"), $THREADS threads"
+fi
 EMIT_ARGS=()
 [ -n "$EMIT" ] && EMIT_ARGS=(--emit "$EMIT" --names "$NAMES")
 [ -n "$EMIT1" ] && EMIT_ARGS=(-1 "$EMIT1" -2 "$EMIT2" --names "$NAMES")
@@ -243,7 +323,27 @@ EXT_ARGS=()
 [ "$EXT" -eq 0 ] && EXT_ARGS=(--no-dehosted)
 SGL=()
 [ "$SE" -eq 1 ] && SGL=(--single)
-if [ "$SE" -eq 1 ]; then
+if [ -n "$LR" ]; then
+    # long reads: raw reads -> chopper (one thread: same order) -> joined with the reads chopper removed
+    # (#Q names, full length) -> minimap2 (output in input order) -> mask
+    if [ "${#CHOPPER[@]}" -gt 0 ]; then
+        start_step raw-reader readreplay apply -q --names raw --no-size-check -o "$W/raw1" - "$R1"
+        CH_ARGS=(-t 1); [ "$MINLEN_LR" != 0 ] && CH_ARGS+=(-l "$MINLEN_LR"); [ "$MINQ_LR" != 0 ] && CH_ARGS+=(-q "$MINQ_LR")
+        start_step chopper bash -c 'i=$0 o=$1 e=$2; shift 2; exec "$@" < "$i" > "$o" 2> "$e"' "$W/raw1" "$W/trim1" "$TLOG" \
+            "${CHOPPER[@]}" "${CH_ARGS[@]}"
+    else
+        start_step raw-reader readreplay apply -q --names raw --no-size-check -o "$W/trim1" - "$R1"
+    fi
+    if [ "$EXT" -eq 1 ] && [ "${#CHOPPER[@]}" -gt 0 ]; then
+        start_step join-trimmed readreplay join-trimmed --single -q -o "$W/inter" "$R1" "$W/trim1"
+    else
+        start_step interleave readreplay apply -q --names kneaddata -o "$W/inter" - "$W/trim1"
+    fi
+    start_step minimap2 bash -c 'o=$0 e=$1; shift; exec "$@" > "$o" 2> "$e"' "$W/sam" "$BLOG" minimap2 -a --secondary=no \
+        -t "$THREADS" "${MM2_PRESET[@]}" "${MM2_ARGS[@]}" "$IDX" "$W/inter"
+    start_step from-sam readreplay from-sam --single -o "$STAGE" --meta "$W/meta.json" --stats "$SJSON" "${EXT_ARGS[@]}" \
+        "${EMIT_ARGS[@]}" "$R1" "$W/sam"
+elif [ "$SE" -eq 1 ]; then
     # single-end: the same five steps with one stream (names <name>#0/1, as KneadData)
     start_step raw-reader readreplay apply -q --names kneaddata --no-size-check -o "$W/raw1" - "$R1"
     start_step trimmomatic bash -c 'exec "$@" > "$0" 2>&1' "$TLOG" "${TRIMMO[@]}" SE -threads "$THREADS" -phred33 \
@@ -282,6 +382,27 @@ wait_steps
 if [ -n "$FAIL" ]; then
     rm -f -- "$OUT"
     die "failed: $FAIL; logs: $TLOG, $BLOG"
+fi
+if [ -n "$LR" ]; then
+    # sanity checks: counts reported by chopper and minimap2 must match the mask
+    read -r J_RAW J_SAM <<< "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["pairs_raw"], d["pairs_after_trimming"])' "$SJSON" 2>/dev/null \
+                            || sed -n 's/.*"pairs_raw": \([0-9]*\), "pairs_after_trimming": \([0-9]*\).*/\1 \2/p' "$SJSON")"
+    if [ "${#CHOPPER[@]}" -gt 0 ]; then
+        read -r C_KEPT C_IN <<< "$(sed -n 's/^Kept \([0-9]*\) reads out of \([0-9]*\) reads.*/\1 \2/p' "$TLOG" | tail -n 1)"
+        [ "${C_IN:-x}" = "$J_RAW" ] || { rm -f -- "$OUT"; die "chopper read ${C_IN:-?} reads, readreplay $J_RAW (see $TLOG)"; }
+        [ "${C_KEPT:-x}" = "$J_SAM" ] || { rm -f -- "$OUT"; die "chopper kept ${C_KEPT:-?} reads, the SAM had $J_SAM (see $TLOG)"; }
+    else
+        [ "${J_RAW:-x}" = "${J_SAM:-y}" ] || { rm -f -- "$OUT"; die "no read filter, yet ${J_RAW:-?} raw and ${J_SAM:-?} aligned reads"; }
+    fi
+    NMM=$(awk '/\[M::worker_pipeline::/ && / mapped [0-9]+ sequences/ {for (i = 1; i < NF; i++) if ($i == "mapped") s += $(i + 1)} END {print s + 0}' "$BLOG")
+    NMM_EXP=$J_SAM; [ "$EXT" -eq 1 ] && NMM_EXP=$J_RAW
+    [ "$NMM" = "$NMM_EXP" ] || { rm -f -- "$OUT"; die "minimap2 aligned $NMM reads, expected $NMM_EXP (see $BLOG)"; }
+    if [ "$EXT" -eq 1 ]; then
+        grep -q '"dehosted": true' "$SJSON" || { rm -f -- "$OUT"; die "the dehosted set was not recorded (see $SJSON)"; }
+    fi
+    if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
+    log "done: $(basename -- "$OUT")"
+    exit 0
 fi
 TMODE=PE; [ "$SE" -eq 1 ] && TMODE=SE
 grep -q "Trimmomatic$TMODE: Completed successfully" "$TLOG" || { rm -f -- "$OUT"; die "Trimmomatic did not report success (see $TLOG)"; }

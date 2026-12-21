@@ -371,5 +371,91 @@ mv lr/chunk_7.moved lr/raw/chunk_7.fastq.gz
 expect_fail "folder plus files for one input is refused" "either one folder" readreplay apply -q -o lr_x.fq lr.rrm "lr/raw;lr/raw/chunk_0.fastq.gz"
 expect_fail "a folder without FASTQ files is refused" "no FASTQ files" readreplay derive -q -o x.rrm lr/empty lr/clean.fq
 
+# ---------- long reads: first run (readreplay-clean --ont / --hifi: chopper, minimap2 as Hostile) ----------
+if command -v minimap2 >/dev/null && command -v chopper >/dev/null && command -v samtools >/dev/null; then
+    python3 - lrc <<'PYEOF' || bad "long-read first-run test data"
+import random, sys, os, gzip
+out = sys.argv[1]; rng = random.Random(23)
+G = {k: "".join(rng.choices("ACGT", k=L)) for k, L in (("host", 800000), ("m1", 200000), ("m2", 200000))}
+with open(out + ".host.fa", "w") as f: f.write(">host\n" + G["host"] + "\n")
+comp = str.maketrans("ACGT", "TGCA")
+for mode, err, n in (("ont", 0.06, 300), ("hifi", 0.003, 150)):
+    os.makedirs(f"{out}/{mode}", exist_ok=True)
+    truth = open(f"{out}/{mode}.truth", "w")
+    for c in range(4):
+        with gzip.open(f"{out}/{mode}/run_{c}.fastq.gz", "wt", compresslevel=1) as f:
+            for i in range(c * n // 4, (c + 1) * n // 4):
+                src = rng.choice(["host", "m1", "m2"])
+                L = rng.randint(400, 9000) if i % 7 else rng.randint(60, 900)
+                p = rng.randint(0, len(G[src]) - L); s = G[src][p:p + L]
+                if rng.random() < 0.5: s = s.translate(comp)[::-1]
+                o = []
+                for b in s:
+                    r = rng.random()
+                    if r < err / 2: o.append(rng.choice("ACGT"))
+                    elif r < err * 0.75: continue
+                    elif r < err: o += [b, rng.choice("ACGT")]
+                    else: o.append(b)
+                s = "".join(o) or "A"
+                qm = 9 if i % 9 == 4 else (24 if mode == "ont" else 40)
+                q = "".join(chr(33 + rng.randint(qm - 7, qm)) for _ in s)
+                name = "%08x-%04x" % (rng.getrandbits(32), rng.getrandbits(16))
+                f.write(f"@{name} runid=r1 read={i}\n{s}\n+\n{q}\n")
+                truth.write(f"{name}\t{src}\n")
+PYEOF
+    minimap2 -x map-ont -d lrc.ont.mmi lrc.host.fa 2> /dev/null; minimap2 -x map-hifi -d lrc.hifi.mmi lrc.host.fa 2> /dev/null
+    expect_ok "readreplay-clean --ont (folder input)" readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o lrc_o.rrm -t 2 \
+        --emit lrc_o_e.fq --stats lrc_o.json
+    fqset() { awk 'NR%4==1{n=$1; sub(/^@/,"",n)} NR%4==2{s=$0} NR%4==0{print n"\t"s"\t"$0}' "$1" | sort; }
+    zcat lrc/ont/run_0.fastq.gz lrc/ont/run_1.fastq.gz lrc/ont/run_2.fastq.gz lrc/ont/run_3.fastq.gz > lrc_o_raw.fq
+    chopper -t 1 -l 1000 -q 10 < lrc_o_raw.fq 2> /dev/null | minimap2 -a --secondary=no -t 2 lrc.ont.mmi - 2> /dev/null \
+        | samtools view -f 4 - | samtools fastq - 2> /dev/null > lrc_o_ref.fq
+    [ -s lrc_o_ref.fq ] && [ "$(fqset lrc_o_ref.fq | md5sum)" = "$(fqset lrc_o_e.fq | md5sum)" ] \
+        && ok "--ont == chopper -l 1000 -q 10 | minimap2 -a --secondary=no | unmapped reads (as Hostile)" \
+        || bad "--ont differs from chopper + minimap2 + unmapped reads"
+    grep -q '"pairs_screened_host": [1-9]' lrc_o.json && ok "--ont: host reads found among the reads chopper removed" \
+        || bad "--ont: no host reads among the reads chopper removed"
+    expect_ok "--ont: apply from the folder" readreplay apply -q --names raw -o lrc_o_a.fq lrc_o.rrm lrc/ont
+    same "--ont: apply == emitted reads (raw headers)" lrc_o_a.fq lrc_o_e.fq
+    expect_ok "--ont: verify" readreplay verify -q lrc_o.rrm lrc/ont
+    readreplay apply -q --reads dehosted --names raw -o lrc_o_dh.fq lrc_o.rrm lrc/ont
+    minimap2 -a --secondary=no -t 2 lrc.ont.mmi lrc_o_raw.fq 2> /dev/null | samtools view -f 4 - | samtools fastq - 2> /dev/null > lrc_o_dref.fq
+    [ "$(fqset lrc_o_dref.fq | md5sum)" = "$(fqset lrc_o_dh.fq | md5sum)" ] \
+        && ok "--ont: dehosted set == unmapped raw reads, chopper's removals included" || bad "--ont: dehosted set differs"
+    awk 'NR%4==1{n=$1; sub(/^@/,"",n); print n}' lrc_o_e.fq | sort > lrc_o_names
+    awk '$2=="host"{print $1}' lrc/ont.truth | sort | comm -12 - lrc_o_names | wc -l | grep -qx 0 \
+        && ok "--ont: no host read left in the clean set (ground truth)" || bad "--ont: host reads left in the clean set"
+    if command -v hostile >/dev/null; then
+        chopper -t 1 -l 1000 -q 10 < lrc_o_raw.fq 2> /dev/null > lrc_o_chop.fq
+        mkdir -p lrc_hidx && cp lrc.host.fa lrc_hidx/host.fa
+        if hostile clean --fastq1 lrc_o_chop.fq --aligner minimap2 --index lrc_hidx/host.fa --airplane -o lrc_hostile \
+             --force > /dev/null 2> lrc_hostile.log; then
+            [ "$(zcat lrc_hostile/lrc_o_chop.clean.fastq.gz | fqset /dev/stdin | md5sum)" = "$(fqset lrc_o_e.fq | md5sum)" ] \
+                && ok "--ont == Hostile $(hostile --version 2>&1 | tail -1) on the chopper output (names, sequence, quality)" \
+                || bad "--ont differs from Hostile"
+        else bad "hostile long-read run failed (see $W/lrc_hostile.log)"; fi
+    else
+        skip "Hostile not installed: --ont against Hostile itself"
+    fi
+    expect_ok "readreplay-clean --ont --no-dehosted" readreplay-clean --ont --no-dehosted -U lrc/ont -x lrc.ont.mmi -o lrc_on.rrm -t 2
+    readreplay apply -q --names raw -o lrc_on_a.fq lrc_on.rrm lrc/ont
+    same "--ont --no-dehosted: same clean reads" lrc_on_a.fq lrc_o_e.fq
+    expect_ok "readreplay-clean --hifi" readreplay-clean --hifi -U lrc/hifi -x lrc.hifi.mmi -o lrc_h.rrm -t 2 --emit lrc_h_e.fq
+    zcat lrc/hifi/run_0.fastq.gz lrc/hifi/run_1.fastq.gz lrc/hifi/run_2.fastq.gz lrc/hifi/run_3.fastq.gz \
+        | minimap2 -a --secondary=no -x map-hifi -t 2 lrc.hifi.mmi - 2> /dev/null | samtools view -f 4 - | samtools fastq - 2> /dev/null > lrc_h_ref.fq
+    [ -s lrc_h_ref.fq ] && [ "$(fqset lrc_h_ref.fq | md5sum)" = "$(fqset lrc_h_e.fq | md5sum)" ] \
+        && ok "--hifi == minimap2 -x map-hifi | unmapped reads (no read filter)" || bad "--hifi differs from minimap2 + unmapped reads"
+    readreplay info lrc_h.rrm | grep -q '"filtering": null' && ok "--hifi: mask records no read filter" || bad "--hifi: filter recorded"
+    expect_fail "--ont needs -U" "needs the reads as -U" readreplay-clean --ont -1 lrc/ont -2 lrc/hifi -x lrc.ont.mmi -o x.rrm
+    expect_fail "--ont refuses short-read options" "not for long reads" readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --bowtie2-options "--fast"
+    expect_fail "--min-length without --ont/--hifi is refused" "need --ont or --hifi" readreplay-clean -U lrc/ont -x lrc.ont.mmi -o x.rrm --min-length 5
+    expect_fail "minimap2 options that break the contract are refused" "must not contain" \
+        readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --minimap2-options "-x sr"
+    expect_fail "from-sam: secondary alignments are refused" "secondary" \
+        bash -c "printf 'x\t256\th\t1\t60\t5M\t*\t0\t0\tACGTA\tIIIII\n' | readreplay from-sam --single -q -o x.rrm lrc/ont"
+else
+    skip "minimap2/chopper/samtools not installed: readreplay-clean --ont/--hifi"
+fi
+
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]
