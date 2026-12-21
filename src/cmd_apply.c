@@ -27,6 +27,48 @@ static int parse_rawfiles(const char *tsv, rawent_t **out) {
     return n;
 }
 
+/* names of the raw files the mask records for one mate, in their recorded order */
+static char **rawfile_names(const char *tsv, int mate, int *n) {
+    char **v = NULL;
+    *n = 0;
+    const char *p = strchr(tsv, '\n');                 /* skip header */
+    while (p && *++p) {
+        const char *e = strchr(p, '\n');
+        size_t l = e ? (size_t)(e - p) : strlen(p);
+        int m = 0, idx = 0, tabs = 0;
+        const char *name = p;
+        for (size_t i = 0; i < l; i++)
+            if (p[i] == '\t' && ++tabs == 4) { name = p + i + 1; break; }
+        if (tabs != 4 || sscanf(p, "%d\t%d\t", &m, &idx) != 2) die("mask: malformed rawfiles section");
+        if (m == mate) {
+            if (idx != *n + 1) die("mask: rawfiles section out of order");
+            v = xrealloc(v, (size_t)(*n + 1) * sizeof *v);
+            size_t nl = (size_t)(p + l - name);
+            v[*n] = xmalloc(nl + 1);
+            memcpy(v[*n], name, nl);
+            v[*n][nl] = 0;
+            (*n)++;
+        }
+        p = e;
+    }
+    return v;
+}
+
+/* a folder given for a mate stands for the raw files the mask records, in their order */
+static char *expand_with_mask(const mask_t *M, const char *spec, int mate) {
+    int n = 0;
+    static char *const none[1] = { NULL };
+    char **v = M->rawfiles ? rawfile_names(M->rawfiles, mate, &n) : NULL;
+    char *r = spec_expand(spec, v ? (char *const *)v : M->rawfiles ? none : NULL, n);
+    if (!M->rawfiles && strcmp(r, spec)) {
+        free(r);
+        die("mask has no record of the raw files; give the files instead of the folder %s", spec);
+    }
+    for (int i = 0; i < n; i++) free(v[i]);
+    free(v);
+    return r;
+}
+
 static void split_spec(const char *spec, char ***files, int *n) {
     char *s = xstrdup(spec), *save = NULL;
     *n = 0;
@@ -130,12 +172,15 @@ static int run(int argc, char **argv, int verify) {
         ? "usage: readreplay verify [--no-size-check] [--stats FILE] [-q] MASK R1 R2   (single-end: MASK READS)\n"
           "  checks the clean set and, if recorded, the dehosted set in one pass."
         : "usage: readreplay apply [-o OUT | -1 OUT1 -2 OUT2] [--reads clean|dehosted] [--no-trim]\n"
-          "                        [--names kneaddata|plain|core] [--md5] [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
+          "                        [--names kneaddata|plain|core|raw] [--md5] [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
           "       readreplay apply [-o OUT] [options] MASK READS   (single-end mask; MASK '-' passes reads unchanged)\n"
           "  --reads clean     trimmed and host removed (default)\n"
           "  --reads dehosted  host removed, not trimmed: every raw pair not classed as host, at full length,\n"
           "                    including pairs the trimmer removed (masks from readreplay-clean 0.2 or later)\n"
           "  --no-trim         the clean pairs at full length (without the pairs the trimmer removed)\n"
+          "  --names           read names: kneaddata name#0/1 (default), plain name/1, core name,\n"
+          "                    raw = the raw header line unchanged, comments included (e.g. ONT runid=...)\n"
+          "  R1, R2, READS     a file, files joined by ';', or a folder: the files the mask records, in that order\n"
           "  MASK '-' passes all pairs unchanged (renaming/interleaving only).";
     while ((c = getopt_long(argc, argv, verify ? "qh" : "o:1:2:qh", lo, NULL)) != -1) {
         switch (c) {
@@ -166,6 +211,7 @@ static int run(int argc, char **argv, int verify) {
     if (!spec2 && o1) die("-1/-2 write pairs; single-end reads are written with -o (default stdout)");
 
     int all = !strcmp(mpath, "-");
+    char *xspec[2] = { NULL, NULL };
     mask_t M;
     memset(&M, 0, sizeof M);
     if (all) {
@@ -178,6 +224,12 @@ static int run(int argc, char **argv, int verify) {
         if (M.single && spec2) die("%s is a single-end mask: give one raw input (MASK READS), not R1 and R2", mpath);
         if (!M.single && !spec2) die("%s is a paired-end mask: give R1 and R2", mpath);
         require_set(&M, set, mpath);
+        xspec[0] = expand_with_mask(&M, spec1, 1);
+        spec1 = xspec[0];
+        if (spec2) {
+            xspec[1] = expand_with_mask(&M, spec2, 2);
+            spec2 = xspec[1];
+        }
         if (sizechk) size_check(&M, spec1, spec2);
     }
 
@@ -289,6 +341,8 @@ static int run(int argc, char **argv, int verify) {
     }
     if (verify && !quiet) note("OK");
     mask_free(&M);
+    free(xspec[0]);
+    free(xspec[1]);
     return 0;
 }
 

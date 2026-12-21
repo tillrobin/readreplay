@@ -2,6 +2,7 @@
  * computes the MD5 of the file bytes as read, and parses complete records into blocks. */
 #include "rr.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdlib.h>
@@ -244,11 +245,109 @@ static void *reader_main(void *arg) {
     return NULL;
 }
 
-void reader_start(reader_t *R, const char *spec, int mate, int want_md5) {
+/* ---------------- folders as input ---------------- */
+static int is_fastq_name(const char *n) {
+    static const char *ext[] = { ".fastq", ".fq", ".fastq.gz", ".fq.gz" };
+    size_t l = strlen(n);
+    if (n[0] == '.') return 0;                                   /* hidden files */
+    for (int i = 0; i < 4; i++) {
+        size_t e = strlen(ext[i]);
+        if (l > e && !strcmp(n + l - e, ext[i])) return 1;
+    }
+    return 0;
+}
+static int cmp_natural(const void *a, const void *b) { return strverscmp(*(char *const *)a, *(char *const *)b); }
+static int is_dir(const char *p) {
+    struct stat st;
+    return !stat(p, &st) && S_ISDIR(st.st_mode);
+}
+static void list_put(buf_t *o, const char *dir, const char *name) {
+    size_t dl = strlen(dir);
+    while (dl > 1 && dir[dl - 1] == '/') dl--;
+    if (strchr(name, ';')) die("file name with ';' cannot be used in a list of files: %s", name);
+    if (o->n) buf_byte(o, ';');
+    buf_put(o, dir, dl);
+    buf_byte(o, '/');
+    buf_put(o, name, strlen(name));
+}
+
+/* A ';' list of files in which each folder is replaced by the FASTQ files in it (.fastq, .fq, with or
+ * without .gz; not subfolders) in natural order, so run_2 comes before run_10. With names (the raw
+ * files a mask records for this mate, in order), the list must be one folder, which then stands for
+ * exactly those files: files added to the folder later do not matter, and the order is the recorded
+ * one. Returns a new string; a list without folders comes back unchanged. */
+char *spec_expand(const char *spec, char *const *names, int nnames) {
+    buf_t o = { 0 };
+    char *s = xstrdup(spec), *save = NULL;
+    int nent = 0, ndir = 0;
+    for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save)) {
+        if (!*f) continue;
+        nent++;
+        if (is_dir(f)) ndir++;
+    }
+    free(s);
+    if (ndir && names) {
+        if (nent != 1) die("give either one folder or the list of files, not both (%s)", spec);
+        if (!nnames) die("the mask records no raw files for this input; give the files instead of the folder %s", spec);
+        for (int i = 0; i < nnames; i++) {
+            if (!*names[i] || strchr(names[i], '/')) die("mask records an unusable raw file name: '%s'", names[i]);
+            for (int j = 0; j < i; j++)
+                if (!strcmp(names[i], names[j]))
+                    die("the mask records two raw files named %s (from different folders); give the files instead of the folder", names[i]);
+        }
+        char *d = xstrdup(spec);
+        char *t = d + strlen(d);
+        while (t > d && t[-1] == ';') *--t = 0;                  /* tolerate a trailing ';' */
+        for (int i = 0; i < nnames; i++) list_put(&o, d, names[i]);
+        free(d);
+        buf_byte(&o, 0);
+        return (char *)o.d;
+    }
+    s = xstrdup(spec);
+    save = NULL;
+    for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save)) {
+        if (!*f) continue;
+        if (!is_dir(f)) {
+            if (o.n) buf_byte(&o, ';');
+            buf_put(&o, f, strlen(f));
+            continue;
+        }
+        DIR *dp = opendir(f);
+        if (!dp) die("cannot open folder %s: %s", f, strerror(errno));
+        char **v = NULL;
+        int n = 0;
+        struct dirent *de;
+        while ((de = readdir(dp))) {
+            if (!is_fastq_name(de->d_name)) continue;
+            size_t pl = strlen(f) + strlen(de->d_name) + 2;
+            char *p = xmalloc(pl);
+            snprintf(p, pl, "%s/%s", f, de->d_name);
+            struct stat st;
+            int reg = !stat(p, &st) && S_ISREG(st.st_mode);
+            free(p);
+            if (!reg) continue;
+            v = xrealloc(v, (size_t)(n + 1) * sizeof *v);
+            v[n++] = xstrdup(de->d_name);
+        }
+        closedir(dp);
+        if (!n) die("no FASTQ files (.fastq, .fq, .fastq.gz, .fq.gz) in folder %s", f);
+        qsort(v, (size_t)n, sizeof *v, cmp_natural);
+        for (int i = 0; i < n; i++) {
+            list_put(&o, f, v[i]);
+            free(v[i]);
+        }
+        free(v);
+    }
+    free(s);
+    buf_byte(&o, 0);
+    return (char *)o.d;
+}
+
+void reader_start(reader_t *R, const char *spec_in, int mate, int want_md5) {
     memset(R, 0, sizeof *R);
     R->mate = mate;
     R->want_md5 = want_md5;
-    char *s = xstrdup(spec), *save = NULL;
+    char *s = spec_expand(spec_in, NULL, 0), *save = NULL;
     for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save)) {
         if (!*f) continue;
         R->files = xrealloc(R->files, (size_t)(R->nfiles + 1) * sizeof(srcfile_t));

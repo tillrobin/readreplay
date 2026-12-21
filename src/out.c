@@ -74,7 +74,8 @@ int parse_names(const char *s) {
     if (!strcmp(s, "kneaddata")) return NAMES_KNEADDATA;
     if (!strcmp(s, "plain")) return NAMES_PLAIN;
     if (!strcmp(s, "core")) return NAMES_CORE;
-    die("--names must be kneaddata, plain or core (got '%s')", s);
+    if (!strcmp(s, "raw")) return NAMES_RAW;
+    die("--names must be kneaddata, plain, core or raw (got '%s')", s);
 }
 
 void writer_open(writer_t *W, const char *path0, const char *path1, const char *path2, int names, int active) {
@@ -101,13 +102,19 @@ void writer_open(writer_t *W, const char *path0, const char *path1, const char *
 }
 
 static inline void put_rec(out_t *o, const block_t *b, const rec_t *r, uint32_t off, uint32_t len, int mate, int names) {
-    size_t kl = name_core_len(b->d + r->h, r->tl);
     o_put(o, "@", 1);
+    if (names == NAMES_RAW) {
+        o_put(o, b->d + r->h, r->hl);
+        o_put(o, "\n", 1);
+        goto body;
+    }
+    size_t kl = name_core_len(b->d + r->h, r->tl);
     o_put(o, b->d + r->h, kl);
     if (names == NAMES_KNEADDATA) o_put(o, mate == 1 ? "#0/1\n" : "#0/2\n", 5);
     else if (names == NAMES_PLAIN) o_put(o, mate == 1 ? "/1\n" : "/2\n", 3);
     else if (names == NAMES_SCREEN) o_put(o, mate == 1 ? "#Q/1\n" : "#Q/2\n", 5);
     else o_put(o, "\n", 1);
+body:
     o_put(o, b->d + r->s + off, len);
     o_put(o, "\n+\n", 3);
     o_put(o, b->d + r->q + off, len);

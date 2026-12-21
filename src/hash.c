@@ -73,9 +73,9 @@ static void ht_grow(htab_t *t) {
     nt.e = xcalloc(nt.cap, sizeof(hent_t));
     for (uint64_t i = 0; i < t->cap; i++) {
         hent_t *e = &t->e[i];
-        if (!e->k.a && !e->k.b) continue;
-        uint64_t j = e->k.a & (nt.cap - 1);
-        while (nt.e[j].k.a || nt.e[j].k.b) j = (j + 1) & (nt.cap - 1);
+        if (!e->ka && !e->kb) continue;
+        uint64_t j = e->ka & (nt.cap - 1);
+        while (nt.e[j].ka || nt.e[j].kb) j = (j + 1) & (nt.cap - 1);
         nt.e[j] = *e;
         nt.n++;
     }
@@ -83,24 +83,30 @@ static void ht_grow(htab_t *t) {
     *t = nt;
 }
 
-int ht_insert(htab_t *t, key128_t k, uint32_t len, uint32_t crc) {
+int ht_insert(htab_t *t, key128_t k, uint32_t len, uint32_t crc, uint32_t anchor) {
     if ((t->n + 1) * 10 > t->cap * 7) ht_grow(t);
+    const uint32_t kb = (uint32_t)k.b;
+    if (!k.a && !kb) k.a = 1;                          /* the all-zero key marks empty slots */
     uint64_t j = k.a & (t->cap - 1);
-    while (t->e[j].k.a || t->e[j].k.b) {
-        if (t->e[j].k.a == k.a && t->e[j].k.b == k.b) return 0;
+    while (t->e[j].ka || t->e[j].kb) {
+        if (t->e[j].ka == k.a && t->e[j].kb == kb) return 0;
         j = (j + 1) & (t->cap - 1);
     }
-    t->e[j].k = k;
+    t->e[j].ka = k.a;
+    t->e[j].kb = kb;
     t->e[j].len = len;
     t->e[j].crc = crc;
+    t->e[j].anchor = anchor;
     t->n++;
     return 1;
 }
 
 hent_t *ht_find(htab_t *t, key128_t k) {
+    const uint32_t kb = (uint32_t)k.b;
+    if (!k.a && !kb) k.a = 1;
     uint64_t j = k.a & (t->cap - 1);
-    while (t->e[j].k.a || t->e[j].k.b) {
-        if (t->e[j].k.a == k.a && t->e[j].k.b == k.b) return &t->e[j];
+    while (t->e[j].ka || t->e[j].kb) {
+        if (t->e[j].ka == k.a && t->e[j].kb == kb) return &t->e[j];
         j = (j + 1) & (t->cap - 1);
     }
     return NULL;

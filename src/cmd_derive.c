@@ -15,6 +15,26 @@ typedef struct {
     uint64_t n, bases;
 } loader_t;
 
+/* Anchor: polynomial hashes (mod 2^64) of the first RR_ANCHOR_K bases and quality values of a cleaned
+ * read (qualities too, so homopolymer reads do not match at every offset). A raw read
+ * is scanned with the same hash rolled along it, so the full CRC is computed only where the first
+ * bases agree: linear in the read length instead of (5' trim x read length), which matters for long
+ * reads. The anchor is only a prefilter; a match is still decided by the CRC as before, and the scan
+ * runs from offset 0 upwards, so the offset found is the same as with the plain scan. */
+#define RR_ANCHOR_K 32
+#define RR_ANCHOR_P 0x9E3779B97F4A7C15ull
+static uint64_t anchor_hash(const char *s) {
+    uint64_t h = 0;
+    for (int i = 0; i < RR_ANCHOR_K; i++) h = h * RR_ANCHOR_P + (unsigned char)s[i];
+    return h;
+}
+static uint64_t anchor_pow(void) {                  /* RR_ANCHOR_P^(K-1) mod 2^64 */
+    uint64_t p = 1;
+    for (int i = 0; i < RR_ANCHOR_K - 1; i++) p *= RR_ANCHOR_P;
+    return p;
+}
+static inline uint32_t anchor_of(uint64_t hs, uint64_t hq) { return (uint32_t)((hs ^ (hq * 0xD6E8FEB86659FD93ull)) >> 32); }
+
 static void *load_clean(void *arg) {
     loader_t *L = arg;
     reader_t R;
@@ -28,7 +48,8 @@ static void *load_clean(void *arg) {
             key128_t k = hash128(b->d + r->h, kl);
             if (r->sl >= (1u << 31)) die("read too long in %s", L->spec);
             uint32_t crc = rr_crc(rr_crc(0, b->d + r->s, r->sl), b->d + r->q, r->sl);
-            if (!ht_insert(&L->t, k, r->sl, crc))
+            uint32_t anchor = r->sl >= RR_ANCHOR_K ? anchor_of(anchor_hash(b->d + r->s), anchor_hash(b->d + r->q)) : 0;
+            if (!ht_insert(&L->t, k, r->sl, crc, anchor))
                 die("duplicate read name in %s: %.*s", L->spec, (int)(kl < 200 ? kl : 200), b->d + r->h);
             L->n++;
             L->bases += r->sl;
@@ -52,14 +73,27 @@ static key128_t raw_key(const block_t *b, const rec_t *r, int style, buf_t *tmp)
     return hash128(tmp->d, name_core_len((const char *)tmp->d, tl));
 }
 
-/* offset o with raw[o, o+len) == cleaned read (checked via CRC of sequence + quality); -1 if none */
-static long find_offset(const block_t *b, const rec_t *r, uint32_t len, uint32_t crc) {
+static inline int crc_at(const block_t *b, const rec_t *r, uint32_t o, uint32_t len, uint32_t crc) {
+    return rr_crc(rr_crc(0, b->d + r->s + o, len), b->d + r->q + o, len) == crc;
+}
+/* first offset o with raw[o, o+len) == cleaned read (checked via CRC of sequence + quality); -1 if none */
+static long find_offset(const block_t *b, const rec_t *r, uint32_t len, uint32_t crc, uint32_t anchor) {
     if (len > r->sl) return -1;
-    for (uint32_t o = 0; o + len <= r->sl; o++) {
-        uint32_t c = rr_crc(rr_crc(0, b->d + r->s + o, len), b->d + r->q + o, len);
-        if (c == crc) return (long)o;
+    if (len < RR_ANCHOR_K) {                         /* short cleaned read: plain scan */
+        for (uint32_t o = 0; o + len <= r->sl; o++)
+            if (crc_at(b, r, o, len, crc)) return (long)o;
+        return -1;
     }
-    return -1;
+    static uint64_t pk = 0;
+    if (!pk) pk = anchor_pow();                      /* idempotent; same value from any thread */
+    const unsigned char *s = (const unsigned char *)b->d + r->s, *q = (const unsigned char *)b->d + r->q;
+    uint64_t hs = anchor_hash((const char *)s), hq = anchor_hash((const char *)q);
+    for (uint32_t o = 0;; o++) {
+        if (anchor_of(hs, hq) == anchor && crc_at(b, r, o, len, crc)) return (long)o;
+        if (o + len >= r->sl) return -1;              /* next offset would run past the raw read */
+        hs = (hs - s[o] * pk) * RR_ANCHOR_P + s[o + RR_ANCHOR_K];
+        hq = (hq - q[o] * pk) * RR_ANCHOR_P + q[o + RR_ANCHOR_K];
+    }
 }
 
 int cmd_derive(int argc, char **argv) {
@@ -73,6 +107,8 @@ int cmd_derive(int argc, char **argv) {
         "                         [--stats FILE] [-q] RAW1 RAW2 CLEAN1 CLEAN2\n"
         "       readreplay derive -o MASK [options] RAW CLEAN   (single-end)\n"
         "  CLEAN1/CLEAN2: cleaned pairs in any order; reads may be trimmed at either end.\n"
+        "  Each input: a file, files joined by ';', or a folder (its FASTQ files in natural order,\n"
+        "  run_2 before run_10). Long reads (e.g. Nanopore, PacBio) work as single-end reads.\n"
         "  --name-style kneaddata: raw headers contained spaces that KneadData turned into '.'";
     const char *out = NULL, *meta = NULL, *stats = NULL;
     int style = STYLE_TOKEN, want_md5 = 1, quiet = 0, c;
@@ -125,7 +161,7 @@ int cmd_derive(int argc, char **argv) {
         for (int m = 0; m < nm; m++) {
             if (e[m]->len >> 31) die("raw input contains the read name %.*s twice", (int)(rr[m]->tl < 200 ? rr[m]->tl : 200), bb[m]->d + rr[m]->h);
             len[m] = e[m]->len;
-            long o = find_offset(bb[m], rr[m], len[m], e[m]->crc);
+            long o = find_offset(bb[m], rr[m], len[m], e[m]->crc, e[m]->anchor);
             if (o < 0)
                 die("cleaned R%d read %.*s is not an unmodified substring of its raw read "
                     "(different raw files, or reads altered beyond trimming)", m + 1,

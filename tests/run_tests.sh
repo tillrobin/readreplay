@@ -322,5 +322,54 @@ PYEOF
 else
     skip "bowtie2/Trimmomatic not available: pipeline tests"
 fi
+# ---------- long reads (single-end; folder input; derive with large end trims) ----------
+python3 - lr <<'PYEOF' || bad "long-read test data"
+import random, sys, os, gzip
+out = sys.argv[1]; rng = random.Random(11)
+os.makedirs(out + "/raw", exist_ok=True); os.makedirs(out + "/empty", exist_ok=True)
+Q = "".join(chr(33 + q) for q in range(2, 41))
+clean = []
+for c in range(12):                                   # chunks named like ONT output: _0 ... _11
+    with gzip.open(f"{out}/raw/chunk_{c}.fastq.gz", "wt", compresslevel=1) as f:
+        for i in range(c * 25, (c + 1) * 25):
+            L = rng.randint(800, 20000) if i != 101 else 300000
+            if i % 40 == 3: L = rng.randint(5, 30)
+            s = "A" * L if i % 30 == 7 else "".join(rng.choice("ACGT") for _ in range(L))
+            q = "".join(rng.choice(Q) for _ in range(L))
+            name = "%08x-%04x-4%03x" % (rng.getrandbits(32), rng.getrandbits(16), rng.getrandbits(12))
+            f.write(f"@{name} runid=r1 read={i} ch={rng.randint(1, 512)}\n{s}\n+\n{q}\n")
+            if rng.random() < 0.15: continue
+            h = rng.choice([0, rng.randint(1, 120), rng.randint(300, 2500)])
+            t = rng.choice([0, rng.randint(1, 120), rng.randint(300, 2500)])
+            if h + t < L: clean.append((name, s[h:L - t], q[h:L - t]))
+rng.shuffle(clean)
+with open(f"{out}/clean.fq", "w") as f:               # names and comments as e.g. chopper keeps them
+    for n, s, q in clean: f.write(f"@{n} runid=r1\n{s}\n+\n{q}\n")
+with open(f"{out}/truth.tsv", "w") as f:
+    for n, s, q in sorted(clean): f.write(f"{n}\t{s}\t{q}\n")
+PYEOF
+LRL=$(for k in $(seq 0 11); do printf 'lr/raw/chunk_%s.fastq.gz;' "$k"; done)
+expect_ok "long reads: derive from a folder of chunks" readreplay derive -q -o lr.rrm lr/raw lr/clean.fq
+expect_ok "long reads: derive from the list of chunks" readreplay derive -q -o lr_l.rrm "$LRL" lr/clean.fq
+[ "$(readreplay info lr.rrm | grep -o '"checksum": "[0-9a-f]*"')" = "$(readreplay info lr_l.rrm | grep -o '"checksum": "[0-9a-f]*"')" ] \
+    && readreplay info lr.rrm | grep -q '"name": "chunk_10.fastq.gz"' \
+    && [ "$(readreplay info lr.rrm | grep -o 'chunk_[0-9]*' | paste -sd' ')" = "$(seq 0 11 | sed 's/^/chunk_/' | paste -sd' ')" ] \
+    && ok "long reads: folder = list in natural order (chunk_2 before chunk_10)" || bad "long reads: folder order"
+expect_ok "long reads: apply from the folder" readreplay apply -q --names core -o lr_a.fq lr.rrm lr/raw
+paste - - - - < lr_a.fq | awk -F'\t' '{print substr($1,2)"\t"$2"\t"$4}' | sort > lr_a.tsv
+same "long reads: apply == the cleaned reads (sequence, quality; 300 kb read, homopolymers, trims > 255)" lr_a.tsv lr/truth.tsv
+expect_ok "long reads: apply --names raw" readreplay apply -q --names raw -o lr_r.fq lr.rrm lr/raw
+head -1 lr_r.fq | grep -qE '^@[0-9a-f-]+ runid=r1 read=[0-9]+ ch=[0-9]+$' \
+    && ok "long reads: --names raw keeps the raw header with its comments" || bad "long reads: --names raw header"
+expect_ok "long reads: verify from the folder" readreplay verify -q lr.rrm lr/raw
+cp lr/raw/chunk_3.fastq.gz lr/raw/chunk_99.fastq.gz
+expect_ok "long reads: a file added to the folder later is ignored by apply" readreplay apply -q -o lr_x.fq lr.rrm lr/raw
+rm -f lr/raw/chunk_99.fastq.gz
+mv lr/raw/chunk_7.fastq.gz lr/chunk_7.moved
+expect_fail "long reads: a recorded file missing from the folder is reported" "chunk_7" readreplay apply -q -o lr_x.fq lr.rrm lr/raw
+mv lr/chunk_7.moved lr/raw/chunk_7.fastq.gz
+expect_fail "folder plus files for one input is refused" "either one folder" readreplay apply -q -o lr_x.fq lr.rrm "lr/raw;lr/raw/chunk_0.fastq.gz"
+expect_fail "a folder without FASTQ files is refused" "no FASTQ files" readreplay derive -q -o x.rrm lr/empty lr/clean.fq
+
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

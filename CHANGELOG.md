@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Long reads (local development, not released), as single-end masks without a format change:
+  - `derive` finds the position of each cleaned read in its raw read with a rolling hash of its
+    first 32 bases and quality values, and checks the CRC only there. Before, the CRC was
+    recomputed at every offset (time = 5' trim x read length); with standard zlib, 2,000 synthetic
+    Nanopore-like reads took 14.3 s, now 0.7 s; same masks, short reads as fast as before, hash
+    table entries still 24 bytes (name key 96 instead of 128 bits).
+  - Folders as input: every raw or cleaned input may be a folder, read as its FASTQ files
+    (`.fastq`, `.fq`, with or without `.gz`) in natural order (`chunk_2` before `chunk_10`). For
+    `apply` and `verify` a folder stands for the files the mask records, in their order; files
+    added later are ignored, missing ones are reported. Folder plus files for one input is refused.
+  - `apply --names raw`: the raw header line unchanged, comments included (e.g. ONT `runid=`).
+  - Tests: 300 synthetic long reads in 12 chunks (up to 300 kb, homopolymers, end trims of up to
+    2,500 bases), derive + apply from a folder equal to the cleaned reads; failure cases.
 - Single-end reads (local development, not released): `readreplay-clean -U READS` runs KneadData's
   single-end mode (Trimmomatic SE with KneadData's single-end adapter settings, bowtie2 `-U`),
   including the dehosted set; `apply`, `verify` and `derive` take one raw input for single-end

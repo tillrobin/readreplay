@@ -26,6 +26,7 @@ char *xstrdup(const char *s);
 char *read_text_file(const char *path, size_t max_bytes);
 void iso_time_now(char out[32]);
 const char *base_name(const char *path);
+char *spec_expand(const char *spec, char *const *names, int nnames);
 void json_str(FILE *f, const char *s);       /* writes a JSON string literal */
 
 typedef struct { uint8_t *d; size_t n, cap; } buf_t;
@@ -43,10 +44,12 @@ void md5_hex(md5_t *m, char out[33]);
 typedef struct { uint64_t a, b; } key128_t;
 key128_t hash128(const void *p, size_t n);
 
-typedef struct { key128_t k; uint32_t len, crc; } hent_t;   /* len bit 31 = used flag */
+/* name key (96 of the 128 hash bits), length (bit 31 = used flag), CRC of sequence + quality, and
+ * anchor = hash of the first RR_ANCHOR_K bases (0 if shorter), used by derive to find long reads fast */
+typedef struct { uint64_t ka; uint32_t kb, len, crc, anchor; } hent_t;
 typedef struct { hent_t *e; uint64_t cap, n; } htab_t;
 void ht_init(htab_t *t, uint64_t expect);
-int ht_insert(htab_t *t, key128_t k, uint32_t len, uint32_t crc); /* 0 = duplicate */
+int ht_insert(htab_t *t, key128_t k, uint32_t len, uint32_t crc, uint32_t anchor); /* 0 = duplicate */
 hent_t *ht_find(htab_t *t, key128_t k);
 void ht_free(htab_t *t);
 
@@ -107,7 +110,8 @@ int sam_next_pair(FILE *f, char *line[2], size_t cap[2], samrec_t s[2], uint64_t
 /* ---------------- out.c ---------------- */
 typedef struct { FILE *f; char *b; size_t n, cap, unit; int fifo, named_fifo; uint64_t written; const char *path; } out_t;
 enum { NAMES_KNEADDATA = 0, NAMES_PLAIN = 1, NAMES_CORE = 2,
-       NAMES_SCREEN = 3 };   /* internal: name#Q/1, marks untrimmed pairs the trimmer removed (join-trimmed) */
+       NAMES_SCREEN = 3,      /* internal: see below */
+       NAMES_RAW = 4 };       /* the raw header line unchanged, comments included (long reads) */   /* internal: name#Q/1, marks untrimmed pairs the trimmer removed (join-trimmed) */
 typedef struct {
     out_t o1, o2; int split, active, names;
     FILE *f1, *f2;
