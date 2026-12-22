@@ -137,16 +137,61 @@ void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint3
     mb_bit(B, 1);
 }
 
+/* One zlib stream of raw with the given level and strategy; returns its length, 0 if it does not fit. */
+static size_t deflate_as(uint8_t *out, size_t cap, const uint8_t *raw, size_t raw_len, int level, int strategy) {
+    z_stream z;
+    memset(&z, 0, sizeof z);
+    if (deflateInit2(&z, level, Z_DEFLATED, 15, 8, strategy) != Z_OK) die("compression failed");
+    size_t in = 0, n = 0;
+    int r = Z_OK;
+    while (r == Z_OK) {                                  /* avail_in/avail_out are 32 bit: feed in pieces */
+        const size_t ci = raw_len - in < (1u << 30) ? raw_len - in : (1u << 30);
+        const size_t co = cap - n < (1u << 30) ? cap - n : (1u << 30);
+        z.next_in = (Bytef *)(raw + in);
+        z.avail_in = (uInt)ci;
+        z.next_out = out + n;
+        z.avail_out = (uInt)co;
+        r = deflate(&z, in + ci == raw_len ? Z_FINISH : Z_NO_FLUSH);
+        in += ci - z.avail_in;
+        n += co - z.avail_out;
+        if (r == Z_BUF_ERROR || (r == Z_OK && n == cap)) { n = 0; break; }
+    }
+    if (r != Z_OK && r != Z_STREAM_END && r != Z_BUF_ERROR) die("compression failed");
+    deflateEnd(&z);
+    return n;
+}
+
+/* Sections are bit fields and small numbers with little repetition beyond runs. On masks of 28 public
+ * runs, the smaller of zlib's run-length and Huffman-only strategies came out 6 % smaller in total
+ * than level 9 with the default strategy (never more than about 2 % larger for one mask) and took
+ * about 40 times less time, which matters for large samples (level 9 needed up to 40 s per mask).
+ * Small sections, which include the text sections, also try level 9. Every variant is an ordinary
+ * zlib stream, so all versions of readreplay read the result. */
+#define SMALL_SECTION (256u << 10)
 static void add_section(buf_t *table, buf_t *data, uint32_t id, const uint8_t *raw, size_t raw_len, uint32_t *nsec) {
-    uLong bound = compressBound((uLong)raw_len);
-    uint8_t *z = xmalloc(bound);
-    uLongf zl = bound;
-    if (compress2(z, &zl, raw_len ? raw : (const uint8_t *)"", (uLong)raw_len, 9) != Z_OK) die("compression failed");
+    static const struct { int level, strategy, small_only; } var[] = {
+        { 6, Z_RLE, 0 }, { 6, Z_HUFFMAN_ONLY, 0 }, { 9, Z_DEFAULT_STRATEGY, 1 } };
+    const uint8_t *src = raw_len ? raw : (const uint8_t *)"";
+    const size_t bound = (size_t)compressBound((uLong)raw_len) + 64;
+    uint8_t *best = NULL, *z = xmalloc(bound);
+    size_t best_len = 0;
+    for (size_t v = 0; v < sizeof var / sizeof var[0]; v++) {
+        if (var[v].small_only && raw_len > SMALL_SECTION) continue;
+        const size_t zl = deflate_as(z, bound, src, raw_len, var[v].level, var[v].strategy);
+        if (zl && (!best || zl < best_len)) {
+            uint8_t *t = best ? best : xmalloc(bound);
+            best = z;
+            best_len = zl;
+            z = t;
+        }
+    }
+    if (!best) die("compression failed");
     put_u32(table, id);
-    put_u32(table, (uint32_t)crc32(0, z, (uInt)zl));
+    put_u32(table, (uint32_t)crc32(0, best, (uInt)best_len));
     put_u64(table, (uint64_t)raw_len);
-    put_u64(table, (uint64_t)zl);
-    buf_put(data, z, zl);
+    put_u64(table, (uint64_t)best_len);
+    buf_put(data, best, best_len);
+    free(best);
     free(z);
     if (*nsec >= MAX_SECTIONS) die("internal: too many sections");
     (*nsec)++;

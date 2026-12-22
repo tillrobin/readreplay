@@ -4,7 +4,7 @@ A mask (file extension `.rrm` by convention) records how a set of raw read pairs
 cleaned read pairs: which pairs were kept, and how many bases were removed from each end of each
 kept read. Given the raw FASTQ files, the mask is enough to rebuild the cleaned reads exactly.
 
-All integers are little-endian. "zlib" means a zlib stream (RFC 1950) as produced by `compress2`.
+All integers are little-endian. "zlib" means a zlib stream (RFC 1950); writers may use any compression level and strategy, readers must accept any.
 
 ## Layout
 

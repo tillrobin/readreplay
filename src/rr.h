@@ -59,7 +59,11 @@ void ht_free(htab_t *t);
 typedef struct { uint32_t h, hl, tl, s, sl, q; } rec_t;
 typedef struct block { char *d; size_t len, cap; rec_t *r; int n, rcap; } block_t;
 
-#define RR_QN 6
+/* Blocks of about 1 MB, at most RR_QN of them read ahead per input (the same 48 MB as before with
+ * 6 blocks of 8 MB, which producers writing R1 and R2 in turns may rely on). Free blocks are reused
+ * last-in first-out, so a reader that is not ahead of its consumer stays within a few blocks that
+ * remain in the CPU cache, and memory is only touched as far as the read-ahead really goes. */
+#define RR_QN 48
 typedef struct {
     block_t *slot[RR_QN]; int head, cnt;
     pthread_mutex_t mu; pthread_cond_t nf, ne;
@@ -214,11 +218,12 @@ int cmd_from_sam(int argc, char **argv);
 int cmd_info(int argc, char **argv);
 int cmd_join_trimmed(int argc, char **argv);
 
-#include <zlib.h>
-static inline uint32_t rr_crc(uint32_t c, const void *p, size_t n) {
-    while (n > (1u << 30)) { c = (uint32_t)crc32(c, p, 1u << 30); p = (const char *)p + (1u << 30); n -= 1u << 30; }
-    return (uint32_t)crc32(c, p, (uInt)n);
-}
+/* CRC-32 as zlib's crc32(), hardware accelerated where possible (crc.c) */
+uint32_t rr_crc32(uint32_t crc, const void *data, size_t n);
+uint32_t rr_crc32_table(uint32_t crc, const void *data, size_t n);
+const char *rr_crc32_impl(void);
+int cmd_selftest(int argc, char **argv);
+static inline uint32_t rr_crc(uint32_t c, const void *p, size_t n) { return rr_crc32(c, p, n); }
 static inline void rrsum_add(rrsum_t *S, int m, const char *seq, const char *qual, uint32_t len) {
     S->dseq[m] = rr_crc(S->dseq[m], seq, len);
     S->dqual[m] = rr_crc(S->dqual[m], qual, len);

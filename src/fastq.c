@@ -11,7 +11,7 @@
 #include <unistd.h>
 #include <zlib.h>
 
-#define BLOCK_CAP (8u << 20)     /* new decompressed bytes per block */
+#define BLOCK_CAP (1u << 20)     /* new decompressed bytes per block */
 #define IN_CAP (1u << 20)        /* compressed read size */
 
 /* ---------------- queues ---------------- */
@@ -40,6 +40,17 @@ static block_t *q_get(queue_t *q) {
     return b;
 }
 
+/* newest entry first: for the pool of free blocks, so the block used last is used again */
+static block_t *q_get_newest(queue_t *q) {
+    pthread_mutex_lock(&q->mu);
+    while (q->cnt == 0) pthread_cond_wait(&q->ne, &q->mu);
+    block_t *b = q->slot[(q->head + q->cnt - 1) % RR_QN];
+    q->cnt--;
+    pthread_cond_signal(&q->nf);
+    pthread_mutex_unlock(&q->mu);
+    return b;
+}
+
 /* ---------------- byte source with decompression ---------------- */
 typedef struct {
     int fd;
@@ -53,6 +64,10 @@ typedef struct {
     int done;
     z_stream z;
     int z_init;
+    /* gzip CRC-32 and length are checked here instead of inside zlib (same check, faster CRC) */
+    int own_check;
+    uint32_t gz_crc, gz_len;
+    uint8_t tail[8];          /* the last 8 compressed bytes consumed: at the end of a member, its trailer */
 } src_t;
 
 /* make at least k unread bytes available if the file has them; returns available count */
@@ -87,6 +102,9 @@ static void src_open(src_t *s, srcfile_t *sf, int want_md5) {
         s->mode = 2;
         if (inflateInit2(&s->z, 15 + 16) != Z_OK) die("zlib initialisation failed");
         s->z_init = 1;
+#if defined(ZLIB_VERNUM) && ZLIB_VERNUM >= 0x1290
+        s->own_check = inflateValidate(&s->z, 0) == Z_OK;      /* else zlib keeps checking itself */
+#endif
     } else {
         s->mode = 1;
     }
@@ -118,10 +136,32 @@ static size_t src_read(src_t *s, char *dst, size_t cap) {
         s->z.avail_in = (uInt)(s->in_len - s->in_pos);
         s->z.next_out = (Bytef *)dst + out;
         s->z.avail_out = (uInt)(cap - out);
+        const uint8_t *in0 = s->in + s->in_pos;
         int r = inflate(&s->z, Z_NO_FLUSH);
-        out = cap - s->z.avail_out;
-        s->in_pos = s->in_len - s->z.avail_in;
+        const size_t made = (cap - s->z.avail_out) - out, used = (s->in_len - s->z.avail_in) - s->in_pos;
+        if (s->own_check) {
+            if (made) {
+                s->gz_crc = rr_crc32(s->gz_crc, dst + out, made);
+                s->gz_len += (uint32_t)made;
+            }
+            if (used >= 8) memcpy(s->tail, in0 + used - 8, 8);
+            else if (used) {
+                memmove(s->tail, s->tail + used, 8 - used);
+                memcpy(s->tail + 8 - used, in0, used);
+            }
+        }
+        out += made;
+        s->in_pos += used;
         if (r == Z_STREAM_END) {
+            if (s->own_check) {
+                const uint8_t *t = s->tail;
+                const uint32_t crc = (uint32_t)t[0] | (uint32_t)t[1] << 8 | (uint32_t)t[2] << 16 | (uint32_t)t[3] << 24;
+                const uint32_t len = (uint32_t)t[4] | (uint32_t)t[5] << 8 | (uint32_t)t[6] << 16 | (uint32_t)t[7] << 24;
+                if (crc != s->gz_crc) die("corrupt gzip data in %s (incorrect data check)", s->sf->path);
+                if (len != s->gz_len) die("corrupt gzip data in %s (incorrect length check)", s->sf->path);
+                s->gz_crc = 0;
+                s->gz_len = 0;
+            }
             size_t a = need(s, 2);
             if (a == 0) { s->done = 1; break; }
             if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) {
@@ -176,7 +216,7 @@ static size_t parse(block_t *b, const char *where) {
         if (ql && b->d[pq + ql - 1] == '\r') ql--;
         if (sl != ql) die("sequence and quality lengths differ in %s", where);
         if (b->n == b->rcap) {
-            b->rcap = b->rcap ? 2 * b->rcap : 65536;
+            b->rcap = b->rcap ? 2 * b->rcap : 4096;
             b->r = xrealloc(b->r, (size_t)b->rcap * sizeof(rec_t));
         }
         size_t h = p0 + 1, te = h;
@@ -201,7 +241,7 @@ static void *reader_main(void *arg) {
         src_open(&S, &R->files[fi], R->want_md5);
         const char *fname = R->files[fi].path;
         for (;;) {
-            block_t *b = q_get(&R->empty);
+            block_t *b = q_get_newest(&R->empty);
             b->len = 0;
             size_t target = ncarry + BLOCK_CAP;
             if (b->cap < target + 1) {
@@ -374,12 +414,10 @@ void reader_join(reader_t *R) {
 }
 
 /* ---------------- names and pairs ---------------- */
+/* length of a read name without its mate suffix: #0/1, #0/2, /1 or /2 */
 size_t name_core_len(const char *h, size_t tl) {
-    static const char *suf[] = { "#0/1", "#0/2", "/1", "/2" };
-    for (int i = 0; i < 4; i++) {
-        size_t s = strlen(suf[i]);
-        if (tl > s && !memcmp(h + tl - s, suf[i], s)) return tl - s;
-    }
+    if (tl > 2 && h[tl - 2] == '/' && (h[tl - 1] == '1' || h[tl - 1] == '2'))
+        return tl > 4 && h[tl - 4] == '#' && h[tl - 3] == '0' ? tl - 4 : tl - 2;
     return tl;
 }
 

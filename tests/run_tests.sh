@@ -39,6 +39,35 @@ R2="sample_L001_R2.fastq.gz;sample_L002_R2.fastq.gz"
 
 # ---------- pass-through and input formats ----------
 expect_ok "apply - (pass-through, two lanes)" readreplay apply -q -o all.fq - "$R1" "$R2"
+
+# ---------- checksums and gzip input ----------
+expect_ok "selftest: CRC-32 (accelerated and table) == zlib" readreplay selftest
+python3 - <<'PYEOF'
+import gzip, struct, zlib
+d = open("sample_L001_R1.fastq.gz", "rb").read()
+raw = gzip.decompress(d)
+def w(name, b): open(name, "wb").write(bytes(b))
+b = bytearray(d); b[-8] ^= 1; w("gz_badcrc.fq.gz", b)            # CRC-32 in the trailer
+b = bytearray(d); b[-1] ^= 1; w("gz_badlen.fq.gz", b)            # length in the trailer
+w("gz_short.fq.gz", d[:-5])                                      # trailer cut off
+parts = [raw[i:i + 50000] for i in range(0, len(raw), 50000)]    # many members, as BGZF, plus zero padding
+members = [gzip.compress(p, 1) for p in parts]
+w("gz_multi.fq.gz", b"".join(members) + bytes(1000))
+b = bytearray(b"".join(members)); b[len(members[0]) - 8] ^= 1; w("gz_multi_badcrc.fq.gz", b)
+co = zlib.compressobj(6, zlib.DEFLATED, -15); body = co.compress(raw) + co.flush()
+h = bytes([0x1f, 0x8b, 8, 0x02 | 0x04 | 0x08 | 0x10, 0, 0, 0, 0, 0, 3]) + struct.pack("<H", 6) + b"ABCDEF" + b"name.fq\0" + b"a comment\0"
+h += struct.pack("<H", zlib.crc32(h) & 0xffff)                   # header with extra field, name, comment, header CRC
+w("gz_header.fq.gz", h + body + struct.pack("<II", zlib.crc32(raw), len(raw) & 0xffffffff))
+PYEOF
+readreplay apply -q --names raw -o gz_ref.fq - sample_L001_R1.fastq.gz
+for g in gz_multi gz_header; do
+    readreplay apply -q --names raw -o $g.fq - $g.fq.gz 2> /dev/null && cmp -s $g.fq gz_ref.fq \
+        && ok "gzip input: ${g#gz_} (members, padding, header fields) reads the same" || bad "gzip input: ${g#gz_}"
+done
+expect_fail "gzip input: wrong CRC-32 in the trailer is detected" "incorrect data check" readreplay apply -q -o /dev/null - gz_badcrc.fq.gz
+expect_fail "gzip input: wrong length in the trailer is detected" "incorrect length check" readreplay apply -q -o /dev/null - gz_badlen.fq.gz
+expect_fail "gzip input: wrong CRC-32 of a member in the middle is detected" "incorrect data check" readreplay apply -q -o /dev/null - gz_multi_badcrc.fq.gz
+expect_fail "gzip input: truncated file is detected" "truncated" readreplay apply -q -o /dev/null - gz_short.fq.gz
 n=$(($(wc -l < all.fq) / 8)); [ "$n" -eq 6000 ] && ok "pass-through keeps 6000 pairs" || bad "pass-through pairs $n"
 zcat sample_L001_R1.fastq.gz sample_L002_R1.fastq.gz > plain_R1.fq
 zcat sample_L001_R2.fastq.gz sample_L002_R2.fastq.gz | sed 's/$/\r/' > crlf_R2.fq

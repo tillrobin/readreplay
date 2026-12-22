@@ -15,6 +15,7 @@ static const char *HELP =
     "  from-sam   make a mask from the host-alignment SAM of trimmed reads (first run, streaming)\n"
     "  derive     make a mask from raw reads and existing cleaned reads (e.g. KneadData output)\n"
     "  join-trimmed  interleave trimmed pairs and, untrimmed, the pairs the trimmer removed (for from-sam)\n"
+    "  selftest      check the built-in CRC-32 (hardware accelerated where possible) against zlib\n"
     "  info       show what a mask contains (JSON)\n"
     "  version    print the version\n"
     "\n"
@@ -40,6 +41,7 @@ int main(int argc, char **argv) {
     if (!strcmp(c, "derive")) return cmd_derive(argc, argv);
     if (!strcmp(c, "info")) return cmd_info(argc, argv);
     if (!strcmp(c, "join-trimmed")) return cmd_join_trimmed(argc, argv);
+    if (!strcmp(c, "selftest")) return cmd_selftest(argc, argv);
     rr_cmd = "readreplay";
     die("unknown command '%s' (see readreplay --help)", c);
 }
