@@ -219,7 +219,21 @@ to `results/logs/`, an overview to `results/readreplay_summary.tsv`. Every mask 
 writing (`--verify false` to skip). `--mode derive` with the columns `clean_1,clean_2` makes masks
 from existing cleaned reads; `--dehosted false` leaves out the host-free record.
 
-The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic;
+Single-end and long reads in the same samplesheet: leave `fastq_2` empty for single reads, and add
+a column `platform` (`illumina`, the default, `ont` or `hifi`). `fastq_1` may also be a folder,
+such as a Nanopore `fastq_pass/barcode01`. Long reads need the host genome as `--host_fasta` (the
+minimap2 index for each preset is built once) or ready indexes as `--host_mmi_ont`/`--host_mmi_hifi`:
+
+```csv
+sample,fastq_1,fastq_2,platform
+mouse1,mouse1_R1.fastq.gz,mouse1_R2.fastq.gz,
+mouse2,mouse2_single.fastq.gz,,
+mouse3,run1/fastq_pass/barcode03,,ont
+mouse4,mouse4.hifi_reads.fastq.gz,,hifi
+```
+
+The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic
+(from 0.3.0 also minimap2 and chopper);
 build it yourself with `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.2.0 .`.
 With `-profile conda`, bowtie2 and Trimmomatic come from Bioconda and readreplay must be in `PATH`
 (see [Installation](#installation)).

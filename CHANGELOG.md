@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Nextflow pipeline (local development): single-end and long reads. Samplesheet column `platform`
+  (`illumina` default, `ont`, `hifi`), empty `fastq_2` = single reads, `fastq_1` may be a folder.
+  Long reads run `readreplay-clean --ont/--hifi`; the minimap2 host index is built once per preset
+  from `--host_fasta` (or given as `--host_mmi_ont`/`--host_mmi_hifi`). `--mode derive` and
+  `verify` handle single reads. The samplesheet is checked before anything runs (platform,
+  fastq_2 for long reads, one platform and layout per sample, host index present). Container
+  recipe adds minimap2 2.31 and chopper 0.15.0. `nextflow lint` clean; tested with paired,
+  single-end, ONT (folder) and HiFi samples in one run, and in mode derive.
 - Long-read first run (local development, not released): `readreplay-clean --ont` and `--hifi`
   with `-U READS` (file, list or folder) and a minimap2 index of the host.
   - `--ont`: chopper (min. length 1000, min. mean quality 10, one thread so the read order is

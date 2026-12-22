@@ -11,9 +11,10 @@ process READREPLAY_VERIFY {
 
     script:
     def r1s = (r1 instanceof List ? r1 : [r1]).join(';')
-    def r2s = (r2 instanceof List ? r2 : [r2]).join(';')
+    def r2l = (r2 instanceof List ? r2 : [r2])
+    def r2s = r2l ? "'${r2l.join(';')}'" : ''     // single reads: one input
     """
-    readreplay verify --stats '${meta.id}.verify.json' '${mask}' '${r1s}' '${r2s}'
+    readreplay verify --stats '${meta.id}.verify.json' '${mask}' '${r1s}' ${r2s}
     """
 
     stub:

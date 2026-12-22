@@ -13,10 +13,12 @@ process READREPLAY_DERIVE {
 
     script:
     def r1s = (r1 instanceof List ? r1 : [r1]).join(';')
-    def r2s = (r2 instanceof List ? r2 : [r2]).join(';')
+    def r2l = (r2 instanceof List ? r2 : [r2])
+    def c1s = (c1 instanceof List ? c1 : [c1]).join(';')
+    def c2l = (c2 instanceof List ? c2 : [c2])
+    def args = r2l ? "'${r1s}' '${r2l.join(';')}' '${c1s}' '${c2l.join(';')}'" : "'${r1s}' '${c1s}'"   // single reads: RAW CLEAN
     """
-    readreplay derive -o '${meta.id}.rrm' --name-style ${params.name_style} --stats '${meta.id}.derive.json' \\
-        '${r1s}' '${r2s}' '${c1}' '${c2}'
+    readreplay derive -o '${meta.id}.rrm' --name-style ${params.name_style} --stats '${meta.id}.derive.json' ${args}
     """
 
     stub:

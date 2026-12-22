@@ -1,4 +1,4 @@
-# readreplay with bowtie2 and Trimmomatic (KneadData-compatible cleaning)
+# readreplay with bowtie2 and Trimmomatic (KneadData-compatible cleaning), minimap2 and chopper (long reads)
 # Build from the repository root:  docker build -f containers/Dockerfile -t readreplay:0.2.0 .
 
 # 1. static readreplay binary (runs in any Linux container, no runtime libraries needed)
@@ -10,7 +10,7 @@ COPY Makefile ./
 COPY src ./src
 RUN make CFLAGS="-O2" LDFLAGS="-static" && ./readreplay version
 
-# 2. runtime: bowtie2 + Trimmomatic from Bioconda, plus readreplay
+# 2. runtime: bowtie2, Trimmomatic, minimap2 and chopper from Bioconda, plus readreplay
 FROM mambaorg/micromamba:1.5.10
 COPY --chown=$MAMBA_USER:$MAMBA_USER containers/environment.yml /tmp/env.yml
 RUN micromamba install -y -n base -f /tmp/env.yml && micromamba clean -a -y
