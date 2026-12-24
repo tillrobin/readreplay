@@ -201,7 +201,7 @@ Give the reads as `-U`, and one raw file instead of two everywhere else:
 readreplay-clean -U sample.fastq.gz -x host_index -o sample.rrm -t 8
 readreplay apply -o cleaned.fastq sample.rrm sample.fastq.gz
 readreplay verify sample.rrm sample.fastq.gz
-readreplay derive -o sample.rrm sample.fastq.gz cleaned.fastq    # mask from reads cleaned before
+readreplay derive -o derived.rrm sample.fastq.gz cleaned.fastq   # or: mask from existing cleaned reads
 ```
 
 Settings and output are those of `kneaddata --unpaired` (checked in the test suite).
