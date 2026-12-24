@@ -108,6 +108,7 @@ void pairs_close(pairs_t *P);
 
 /* name core: first token without a trailing #0/1, #0/2, /1 or /2 */
 size_t name_core_len(const char *h, size_t tl);
+const char *rr_inflate_impl(void);           /* library that decompresses the reads: "zlib" or "ISA-L" */
 int single_open_check(const char *spec);    /* 1 if spec names regular files only */
 
 /* ---------------- SAM records (cmd_fromsam.c) ---------------- */

@@ -1,5 +1,5 @@
 /* Threaded FASTQ reader: one thread per mate decompresses (gzip, multi-member/BGZF, or plain),
- * a second one, if wanted, computes the MD5 of the file bytes as read, and the first parses complete records into blocks. */
+ * and parses complete records into blocks; if wanted, another computes the MD5 of the file bytes. */
 #include "rr.h"
 
 #include <dirent.h>
@@ -9,7 +9,11 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef RR_ISAL
+#include <isa-l/igzip_lib.h>     /* optional, faster decompression: make ISAL=DIR */
+#else
 #include <zlib.h>
+#endif
 
 #define BLOCK_CAP ((size_t)RR_BLOCK_KB << 10)   /* new decompressed bytes per block (rr.h) */
 #define IN_CAP (1u << 20)                       /* compressed read size */
@@ -113,12 +117,16 @@ typedef struct {
     int eof_in;
     int mode;                 /* 0 undecided, 1 plain, 2 gzip */
     int done;
+    uint32_t gz_crc, gz_len;  /* CRC-32 and length of the member so far */
+#ifdef RR_ISAL
+    struct inflate_state *z;
+    int idle;                 /* calls in a row without progress */
+#else
     z_stream z;
     int z_init;
-    /* gzip CRC-32 and length are checked here instead of inside zlib (same check, faster CRC) */
-    int own_check;
-    uint32_t gz_crc, gz_len;
+    int own_check;            /* CRC-32 and length are checked here instead of inside zlib (same check, faster CRC) */
     uint8_t tail[8];          /* the last 8 compressed bytes consumed: at the end of a member, its trailer */
+#endif
 } src_t;
 
 /* make at least k unread bytes available if the file has them; returns available count */
@@ -141,9 +149,103 @@ static size_t need(src_t *s, size_t k) {
     return s->in_len - s->in_pos;
 }
 
-/* Before each gzip member: zlib leaves the CRC-32 and length of the data to us (own_check), except where
- * the header carries a CRC of its own (flag FHCRC, very rare), which only zlib checks. */
-static void member_start(src_t *s) {
+static inline uint32_t le32(const uint8_t *t) {
+    return (uint32_t)t[0] | (uint32_t)t[1] << 8 | (uint32_t)t[2] << 16 | (uint32_t)t[3] << 24;
+}
+static void check_crc(const src_t *s, const uint8_t *t) {
+    if (le32(t) != s->gz_crc) die("corrupt gzip data in %s (incorrect data check)", s->sf->path);
+}
+static void check_len(const src_t *s, const uint8_t *t) {
+    if (le32(t) != s->gz_len) die("corrupt gzip data in %s (incorrect length check)", s->sf->path);
+}
+
+/* Two implementations of the same three functions:
+ *   gz_start  at the start of a gzip member (the two magic bytes are there)
+ *   gz_more   decompresses up to room bytes to 'to', sets *made; returns 1 at the end of the member, CRC-32
+ *             and length checked; dies if the data are damaged or end too early
+ *   gz_free */
+#ifdef RR_ISAL
+/* ISA-L only decodes the deflate data; the gzip header and trailer are read here, with zlib's checks,
+ * their order and their messages. */
+static uint8_t gz_byte(src_t *s) {
+    if (!need(s, 1)) die("truncated gzip stream in %s", s->sf->path);
+    return s->in[s->in_pos++];
+}
+static uint8_t gz_hbyte(src_t *s, uint32_t *hcrc) {
+    const uint8_t c = gz_byte(s);
+    *hcrc = rr_crc32(*hcrc, &c, 1);
+    return c;
+}
+static void gz_start(src_t *s) {
+    uint32_t hc = 0;
+    gz_hbyte(s, &hc);
+    gz_hbyte(s, &hc);
+    const int method = gz_hbyte(s, &hc), flags = gz_hbyte(s, &hc);
+    if (method != 8) die("corrupt gzip data in %s (unknown compression method)", s->sf->path);
+    if (flags & 0xe0) die("corrupt gzip data in %s (unknown header flags set)", s->sf->path);
+    for (int i = 0; i < 6; i++) gz_hbyte(s, &hc);                  /* time, extra flags, system */
+    if (flags & 4) {                                              /* extra field */
+        unsigned n = gz_hbyte(s, &hc);
+        n |= (unsigned)gz_hbyte(s, &hc) << 8;
+        while (n--) gz_hbyte(s, &hc);
+    }
+    if (flags & 8) while (gz_hbyte(s, &hc)) { }                    /* file name */
+    if (flags & 16) while (gz_hbyte(s, &hc)) { }                   /* comment */
+    if (flags & 2) {                                              /* CRC of the header */
+        unsigned v = gz_byte(s);
+        v |= (unsigned)gz_byte(s) << 8;
+        if (v != (hc & 0xffff)) die("corrupt gzip data in %s (header crc mismatch)", s->sf->path);
+    }
+    if (!s->z) s->z = xmalloc(sizeof *s->z);
+    isal_inflate_init(s->z);
+    s->z->crc_flag = ISAL_DEFLATE;
+    s->gz_crc = s->gz_len = 0;
+    s->idle = 0;
+}
+static int gz_more(src_t *s, uint8_t *to, size_t room, size_t *made) {
+    struct inflate_state *z = s->z;
+    const size_t avail = need(s, 1);          /* may be 0: ISA-L can still hold data it has not delivered */
+    if (room > (1u << 30)) room = 1u << 30;
+    z->next_in = s->in + s->in_pos;
+    z->avail_in = (uint32_t)avail;
+    z->next_out = to;
+    z->avail_out = (uint32_t)room;
+    const int r = isal_inflate(z);
+    *made = room - z->avail_out;
+    const size_t used = avail - z->avail_in;
+    s->in_pos += used;
+    if (r < 0 || r == ISAL_NEED_DICT) die("corrupt gzip data in %s (invalid deflate data)", s->sf->path);
+    s->gz_crc = rr_crc32(s->gz_crc, to, *made);
+    s->gz_len += (uint32_t)*made;
+    if (z->block_state != ISAL_BLOCK_FINISH) {
+        s->idle = *made || used ? 0 : s->idle + 1;
+        if (s->idle > 8) {
+            if (avail) die("internal: no progress in decompressing %s", s->sf->path);
+            die("truncated gzip stream in %s", s->sf->path);
+        }
+        return 0;
+    }
+    /* the trailer: first the whole bytes that ISA-L has read ahead, then from the input */
+    if (z->tmp_in_size || z->read_in_length < 0 || z->read_in_length > 64) die("internal: decompressor state at the end of a member");
+    uint8_t t[8];
+    int n = z->read_in_length / 8;
+    const uint64_t v = n ? z->read_in >> (z->read_in_length % 8) : 0;
+    for (int i = 0; i < n; i++) t[i] = (uint8_t)(v >> (8 * i));
+    while (n < 4) t[n++] = gz_byte(s);
+    check_crc(s, t);
+    while (n < 8) t[n++] = gz_byte(s);
+    check_len(s, t + 4);
+    return 1;
+}
+static void gz_free(src_t *s) { free(s->z); }
+const char *rr_inflate_impl(void) { return "ISA-L"; }
+#else
+/* zlib leaves CRC-32 and length to us, except where the header has a CRC of its own (flag FHCRC, very
+ * rare), which only zlib checks, or where zlib is too old for inflateValidate */
+static void gz_start(src_t *s) {
+    if (s->z_init) inflateReset(&s->z);
+    else if (inflateInit2(&s->z, 15 + 16) != Z_OK) die("zlib initialisation failed");
+    s->z_init = 1;
     s->own_check = 0;
     s->gz_crc = s->gz_len = 0;
 #if defined(ZLIB_VERNUM) && ZLIB_VERNUM >= 0x1290
@@ -152,6 +254,42 @@ static void member_start(src_t *s) {
     s->own_check = !fhcrc;
 #endif
 }
+static int gz_more(src_t *s, uint8_t *to, size_t room, size_t *made) {
+    const size_t avail = need(s, 1);
+    if (!avail) die("truncated gzip stream in %s", s->sf->path);
+    const uint8_t *in = s->in + s->in_pos;
+    if (room > (1u << 30)) room = 1u << 30;
+    s->z.next_in = (Bytef *)in;
+    s->z.avail_in = (uInt)avail;
+    s->z.next_out = to;
+    s->z.avail_out = (uInt)room;
+    const int r = inflate(&s->z, Z_NO_FLUSH);
+    *made = room - s->z.avail_out;
+    const size_t used = avail - s->z.avail_in;
+    s->in_pos += used;
+    if (s->own_check) {
+        s->gz_crc = rr_crc32(s->gz_crc, to, *made);
+        s->gz_len += (uint32_t)*made;
+        if (used >= 8) memcpy(s->tail, in + used - 8, 8);
+        else if (used) {
+            memmove(s->tail, s->tail + used, 8 - used);
+            memcpy(s->tail + 8 - used, in, used);
+        }
+    }
+    if (r == Z_STREAM_END) {
+        if (s->own_check) {
+            check_crc(s, s->tail);
+            check_len(s, s->tail + 4);
+        }
+        return 1;
+    }
+    if (r != Z_OK && r != Z_BUF_ERROR)        /* Z_BUF_ERROR: needs more input, or the file is truncated */
+        die("corrupt gzip data in %s (%s)", s->sf->path, s->z.msg ? s->z.msg : "zlib error");
+    return 0;
+}
+static void gz_free(src_t *s) { if (s->z_init) inflateEnd(&s->z); }
+const char *rr_inflate_impl(void) { return "zlib"; }
+#endif
 
 static void src_open(src_t *s, srcfile_t *sf, int want_md5) {
     memset(s, 0, sizeof *s);
@@ -164,9 +302,7 @@ static void src_open(src_t *s, srcfile_t *sf, int want_md5) {
     size_t a = need(s, 2);
     if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) {
         s->mode = 2;
-        if (inflateInit2(&s->z, 15 + 16) != Z_OK) die("zlib initialisation failed");
-        s->z_init = 1;
-        member_start(s);
+        gz_start(s);
     } else {
         s->mode = 1;
     }
@@ -193,49 +329,14 @@ static size_t src_read(src_t *s, char *dst, size_t cap) {
     }
     size_t out = 0;
     while (out < cap && !s->done) {
-        if (s->in_len == s->in_pos && need(s, 1) == 0) die("truncated gzip stream in %s", s->sf->path);
-        s->z.next_in = s->in + s->in_pos;
-        s->z.avail_in = (uInt)(s->in_len - s->in_pos);
-        const size_t room = cap - out;
-        uint8_t *to = (uint8_t *)dst + out;
-        s->z.next_out = to;
-        s->z.avail_out = (uInt)room;
-        const uint8_t *in0 = s->in + s->in_pos;
-        int r = inflate(&s->z, Z_NO_FLUSH);
-        const size_t made = room - s->z.avail_out, used = (s->in_len - s->z.avail_in) - s->in_pos;
-        if (s->own_check) {
-            if (made) {
-                s->gz_crc = rr_crc32(s->gz_crc, to, made);
-                s->gz_len += (uint32_t)made;
-            }
-            if (used >= 8) memcpy(s->tail, in0 + used - 8, 8);
-            else if (used) {
-                memmove(s->tail, s->tail + used, 8 - used);
-                memcpy(s->tail + 8 - used, in0, used);
-            }
-        }
+        size_t made;
+        const int end = gz_more(s, (uint8_t *)dst + out, cap - out, &made);
         out += made;
-        s->in_pos += used;
-        if (r == Z_STREAM_END) {
-            if (s->own_check) {
-                const uint8_t *t = s->tail;
-                const uint32_t crc = (uint32_t)t[0] | (uint32_t)t[1] << 8 | (uint32_t)t[2] << 16 | (uint32_t)t[3] << 24;
-                const uint32_t len = (uint32_t)t[4] | (uint32_t)t[5] << 8 | (uint32_t)t[6] << 16 | (uint32_t)t[7] << 24;
-                if (crc != s->gz_crc) die("corrupt gzip data in %s (incorrect data check)", s->sf->path);
-                if (len != s->gz_len) die("corrupt gzip data in %s (incorrect length check)", s->sf->path);
-            }
-            size_t a = need(s, 2);
-            if (a == 0) { s->done = 1; break; }
-            if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) {
-                inflateReset(&s->z);
-                member_start(s);
-                continue;
-            }
-            if (all_zero_rest(s)) { s->done = 1; break; }
-            die("unexpected data after gzip stream in %s", s->sf->path);
-        }
-        if (r == Z_BUF_ERROR) continue;   /* needs more input; loop refills or reports truncation */
-        if (r != Z_OK) die("corrupt gzip data in %s (%s)", s->sf->path, s->z.msg ? s->z.msg : "zlib error");
+        if (!end) continue;
+        const size_t a = need(s, 2);
+        if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) gz_start(s);   /* next member */
+        else if (all_zero_rest(s)) s->done = 1;                   /* end of the file, or padding */
+        else die("unexpected data after gzip stream in %s", s->sf->path);
     }
     return out;
 }
@@ -245,7 +346,7 @@ static void src_close(src_t *s) {
         /* drain so the MD5 and size cover the whole file even if trailing bytes were not needed */
         while (need(s, IN_CAP)) s->in_pos = s->in_len;
     }
-    if (s->z_init) inflateEnd(&s->z);
+    gz_free(s);
     if (s->want_md5) md5x_finish(&s->md5, s->sf->md5);
     else s->sf->md5[0] = 0;
     close(s->fd);
