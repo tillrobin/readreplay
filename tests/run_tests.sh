@@ -504,5 +504,16 @@ expect_fail "mask: more kept pairs than trim values is refused" "too short" read
 expect_fail "mask: implausible number of raw pairs is refused (length wraps)" "implausible number" readreplay info cnt_raw.rrm
 expect_fail "mask: implausible number of raw pairs is refused (allocation wraps)" "implausible number" readreplay info cnt_wrap.rrm
 
+# ---------- SAM records of reads without bases and of single bases with quality 9 ('*') ----------
+printf '@r1\nACGT\n+\nIIII\n@r2\n\n+\n\n@r3\nA\n+\n*\n' > star.fq
+samline() { printf '%s\t4\t*\t0\t0\t*\t*\t0\t0\t%s\t%s\n' "$1" "$2" "$3"; }
+{ samline 'r1#0/1' ACGT IIII; samline 'r2#Q/1' '' '*'; samline 'r3#Q/1' A '*'; } > star.sam      # as minimap2 writes them
+expect_ok "from-sam: empty read and one-base read with QUAL '*'" readreplay from-sam --single -q -o star.rrm star.fq star.sam
+expect_ok "...and the mask verifies (clean and dehosted)" readreplay verify -q star.rrm star.fq
+{ samline 'r1#0/1' '*' '*'; } > star_x.sam
+expect_fail "from-sam: a record without SEQ and QUAL is still refused" "no base qualities" readreplay from-sam --single -q -o x.rrm star.fq star_x.sam
+{ samline 'r1#0/1' '' '*'; } > star_y.sam
+expect_fail "from-sam: an empty SEQ for a read that has bases is refused" "not an unmodified substring" readreplay from-sam --single -q -o x.rrm star.fq star_y.sam
+
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]
