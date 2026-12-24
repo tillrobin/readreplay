@@ -109,6 +109,15 @@ expect_fail "gzip input: unknown header flags" "unknown header flags" readreplay
 expect_fail "gzip input: damaged compressed data" "corrupt gzip data" readreplay apply -q -o /dev/null - gz_badblock.fq.gz
 expect_fail "gzip input: junk after the last member" "unexpected data after gzip" readreplay apply -q -o /dev/null - gz_junk.fq.gz
 expect_fail "gzip input: file ends in the header" "truncated" readreplay apply -q -o /dev/null - gz_onlyheader.fq.gz
+# a consumer that needs the end of R1 before it reads the rest of R2 (as bowtie2 -1/-2 on two pipes)
+mkdir -p inorder; mkfifo inorder/p1 inorder/p2
+for m in 1 2; do gzip -cd sample_L001_R$m.fastq.gz | head -n 400 | gzip > inorder/r$m.gz; done
+( cat inorder/p1 > inorder/a1; cat inorder/p2 > inorder/a2 ) & rd=$!
+if timeout 20 readreplay apply -q --names raw -1 inorder/p1 -2 inorder/p2 - inorder/r1.gz inorder/r2.gz; then
+    wait $rd; { gzip -cd inorder/r1.gz | cmp -s - inorder/a1 && gzip -cd inorder/r2.gz | cmp -s - inorder/a2; } \
+        && ok "two named pipes: each is closed as soon as it has been read" || bad "two named pipes read one after the other: content"
+else kill $rd 2> /dev/null; bad "two named pipes read one after the other: hangs"; fi
+
 # one producer that writes 40 MB to R1, then 40 MB to R2, and so on: works only because each input is read ahead
 mkfifo ahead1 ahead2
 timeout 60 readreplay apply -q --stats ahead.json -o /dev/null - ahead1 ahead2 & ahead_pid=$!

@@ -92,6 +92,8 @@ are refused by 0.2.x and older.
 
 ### Fixes, tests and documentation
 
+- `apply -1 PIPE1 -2 PIPE2`: hung at the end when the reading program (e.g. bowtie2 `-1`/`-2`) needs the
+  end of one pipe before it reads the rest of the other. Each pipe is now closed as soon as it is read.
 - `readreplay-clean` gives the mask its final name only after all checks: an interrupted run could leave
   a wrong mask, and a failed rerun deleted an earlier good one.
 - `from-sam`: empty reads and single bases of quality 9 no longer stop a long-read run.
