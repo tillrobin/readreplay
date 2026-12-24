@@ -74,7 +74,7 @@ below). A reader that does not know them still rebuilds the clean set.
 | 0x8010 | sum_dehosted | 40 bytes: number of pairs (u64), bases R1 (u64), bases R2 (u64), CRC-32 of the R1 sequences, R1 qualities, R2 sequences, R2 qualities (u32 each) of the dehosted set |
 | 0x8011 | sum_raw | 16 bytes: for R1, then R2 (0 for single-end masks): CRC-32 of the reads and CRC-32 of the header lines of all raw reads (u32 each), see *Checksums*. Written since 0.3.0 |
 
-The two sections come together. Readers check the length of `host`, that its unused bits are 0,
+The sections `host` and `sum_dehosted` come together. Readers check the length of `host`, that its unused bits are 0,
 and that the pair count in `sum_dehosted` equals raw pairs minus host pairs.
 
 ## Single-end masks

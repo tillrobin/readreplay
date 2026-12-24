@@ -155,6 +155,7 @@ OUTDIR=$(dirname -- "$OUT")
 [ -d "$TMPD" ] && [ -w "$TMPD" ] || die "temporary directory $TMPD is not writable"
 if [ -n "$STATS" ]; then
     [ "$STATS" != - ] || die "--stats needs a file name ('-' is not stdout here)"
+    [ ! -e "$STATS" ] || [ -f "$STATS" ] || die "cannot write --stats to $STATS: not a regular file"
     [ -d "$(dirname -- "$STATS")" ] && [ -w "$(dirname -- "$STATS")" ] || die "folder of --stats $STATS does not exist or is not writable"
 fi
 LOGDIR=${LOGDIR:-$OUTDIR}
@@ -166,6 +167,7 @@ fi
 
 # an output or log that is one of the inputs (raw reads, index, adapters; also through a link) would destroy it,
 # and so would two outputs in one file
+[ "$OUT" != - ] || die "-o needs a file name ('-' is not stdout here)"
 [ ! -e "$OUT" ] || [ -f "$OUT" ] || die "cannot write the mask to $OUT: not a regular file"
 OUTS=()
 for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS" "$TLOG" "$BLOG"; do

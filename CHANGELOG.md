@@ -106,6 +106,8 @@ are refused by 0.2.x and older.
 - `readreplay-clean` stages the mask, emitted reads and `--stats` in private folders and gives the mask
   its name last: a failing `--stats` no longer leaves a new mask or replaces an earlier one, and the
   clean-up removes only what the run created. An output that is a link to a missing file is refused.
+- `readreplay-clean -o -` is refused (a raw file named `-` was replaced by the mask), and `--stats`
+  onto a named pipe or device is refused instead of replacing it by a file.
 - Folders: if the recorded raw files fit the folders given in more than one way (a file of a recorded
   name was added to another folder), `apply` and `verify` stop instead of taking the first way.
 - `verify --no-size-check` still needs every recorded file for the MD5 check.

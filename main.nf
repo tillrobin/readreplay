@@ -121,8 +121,8 @@ workflow {
             // only the index itself: a FASTA or minimap2 index with the same prefix is not staged
             def iname = file(params.host_index).name
             def idx = files("${params.host_index}.*").findAll { f ->
-                f.name ==~ /.*\.bt2l?/ && (f.name - "${iname}.") ==~ /(rev\.)?[1-4]\.bt2l?/ }
-            if (!idx.any { f -> (f.name - "${iname}.") ==~ /1\.bt2l?/ })
+                f.name.startsWith("${iname}.") && f.name.substring(iname.length() + 1) ==~ /([1-4]|rev\.[12])\.bt2l?/ }
+            if (!idx.any { f -> f.name.substring(iname.length() + 1) ==~ /1\.bt2l?/ })
                 error "no bowtie2 index found for prefix ${params.host_index} (expected ${iname}.1.bt2 or .1.bt2l)"
             READREPLAY_CLEAN(channel.fromList(short_.collect { s -> [ s[0], s[1], s[2] ] }), idx, file(params.host_index).name)
             m = m.mix(READREPLAY_CLEAN.out.mask)

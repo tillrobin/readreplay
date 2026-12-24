@@ -497,28 +497,42 @@ static int in_dir(const char *dir, const char *name) {
     return there;
 }
 /* Counts (up to 2) the ways to give entries e.. the recorded names i..: a file takes one name, a folder one
- * or more different names that are in it. The first way found is kept in best. */
-static void assign_ways(char **ent, int ne, int e, char *const *names, int nn, int i, int *take, int *best, int *found) {
-    if (*found > 1) return;
-    if (e == ne) {
-        if (i != nn) return;
-        if (!(*found)++) memcpy(best, take, (size_t)ne * sizeof *take);
-        return;
+ * or more different names that are in it. Each (e, i) is worked out once: memo holds ways + 1 (0 = not yet),
+ * pick the number of names entry e takes on the first way, has whether name i is in folder e (+ 1). */
+typedef struct {
+    char **ent;
+    char *const *names;
+    int ne, nn;
+    uint8_t *isdir, *memo, *has;
+    int *pick;
+} assign_t;
+static int assign_has(assign_t *A, int e, int i) {
+    uint8_t *h = &A->has[(size_t)e * (size_t)A->nn + (size_t)i];
+    if (!*h) *h = (uint8_t)(1 + in_dir(A->ent[e], A->names[i]));
+    return *h - 1;
+}
+static int assign_ways(assign_t *A, int e, int i) {
+    if (e == A->ne) return i == A->nn;
+    const size_t at = (size_t)e * (size_t)(A->nn + 1) + (size_t)i;
+    if (A->memo[at]) return A->memo[at] - 1;
+    int w = 0, pick = 0;
+    if (!A->isdir[e]) {
+        if (i < A->nn && (w = assign_ways(A, e + 1, i + 1))) pick = 1;
+    } else {
+        for (int k = 1; i + k <= A->nn - (A->ne - e - 1) && w < 2; k++) {
+            const char *nm = A->names[i + k - 1];
+            int twice = 0;
+            for (int j = i; j < i + k - 1 && !twice; j++) twice = !strcmp(nm, A->names[j]);
+            if (twice || !assign_has(A, e, i + k - 1)) break;
+            const int sub = assign_ways(A, e + 1, i + k);
+            if (sub && !pick) pick = k;
+            w += sub;
+        }
+        if (w > 2) w = 2;
     }
-    if (!is_dir(ent[e])) {
-        if (i >= nn) return;
-        take[e] = 1;
-        assign_ways(ent, ne, e + 1, names, nn, i + 1, take, best, found);
-        return;
-    }
-    for (int k = 1; i + k <= nn - (ne - e - 1); k++) {
-        const char *nm = names[i + k - 1];
-        int twice = 0;
-        for (int j = i; j < i + k - 1; j++) twice |= !strcmp(nm, names[j]);
-        if (twice || !in_dir(ent[e], nm)) break;
-        take[e] = k;
-        assign_ways(ent, ne, e + 1, names, nn, i + k, take, best, found);
-    }
+    A->pick[at] = pick;
+    A->memo[at] = (uint8_t)(w + 1);
+    return w;
 }
 
 /* A ';' list of files in which each folder is replaced by the FASTQ files in it (.fastq, .fq, with or
@@ -547,28 +561,37 @@ char *spec_expand(const char *spec, char *const *names, int nnames) {
             /* several folders (or folders and files), in the order given: a file stands for the next recorded
              * file, a folder for the recorded files that follow and are in it. The mask does not record where
              * one folder ended, so this must be possible in exactly one way. */
-            char **ent = xmalloc((size_t)nent * sizeof *ent);
-            int *take = xmalloc((size_t)nent * sizeof *take), *best = xmalloc((size_t)nent * sizeof *best), ne = 0, found = 0;
+            assign_t A = { .names = names, .nn = nnames };
+            A.ent = xmalloc((size_t)nent * sizeof *A.ent);
             s = xstrdup(spec);
             save = NULL;
             for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save))
-                if (*f) ent[ne++] = f;
-            assign_ways(ent, ne, 0, names, nnames, 0, take, best, &found);
+                if (*f) A.ent[A.ne++] = f;
+            const size_t cells = (size_t)A.ne * (size_t)(nnames + 1);
+            A.isdir = xcalloc((size_t)A.ne, 1);
+            A.memo = xcalloc(cells, 1);
+            A.has = xcalloc(cells, 1);
+            A.pick = xcalloc(cells, sizeof *A.pick);
+            for (int e = 0; e < A.ne; e++) A.isdir[e] = (uint8_t)is_dir(A.ent[e]);
+            const int found = assign_ways(&A, 0, 0);
             if (!found) die("the folders and files given do not hold the raw files the mask records, in its order (%d file(s), first %s)", nnames, names[0]);
             if (found > 1) die("the raw files the mask records fit the folders given in more than one way (a file was added?); give the files instead of the folders");
-            for (int e = 0, i = 0; e < ne; e++) {
-                if (!is_dir(ent[e])) {
+            for (int e = 0, i = 0; e < A.ne; e++) {
+                const int k = A.pick[(size_t)e * (size_t)(nnames + 1) + (size_t)i];
+                if (!A.isdir[e]) {
                     if (o.n) buf_byte(&o, ';');
-                    buf_put(&o, ent[e], strlen(ent[e]));
-                    i++;
+                    buf_put(&o, A.ent[e], strlen(A.ent[e]));
                 } else {
-                    for (int k = 0; k < best[e]; k++) list_put(&o, ent[e], names[i++]);
+                    for (int j = 0; j < k; j++) list_put(&o, A.ent[e], names[i + j]);
                 }
+                i += k;
             }
             free(s);
-            free(ent);
-            free(take);
-            free(best);
+            free(A.ent);
+            free(A.isdir);
+            free(A.memo);
+            free(A.has);
+            free(A.pick);
             buf_byte(&o, 0);
             return (char *)o.d;
         }

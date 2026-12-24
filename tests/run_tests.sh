@@ -209,6 +209,13 @@ cat A/a.fq B/b.fq B/c.fq > all; readreplay derive -q -o ab.rrm 'A;B' all
 sed 's/@b/@x/' B/b.fq > A/b.fq
 expect_fail "a recorded name added to an earlier folder: refused, not guessed" "more than one way" readreplay apply -q -o /dev/null ab.rrm 'A;B'
 expect_ok "the files themselves still work" readreplay verify -q ab.rrm 'A/a.fq;B/b.fq;B/c.fq'
+# many folders with the same file names: resolved at once, not by trying every split
+for d in $(seq 10 29); do mkdir -p many/d$d; for j in 0 1 2 3 4; do printf '@r_%s_%s\nACGT\n+\nIIII\n' "$d" "$j" > many/d$d/c$j.fq; done; done
+cat many/d*/c*.fq > many/all.fq; spec=$(printf 'many/d%s;' $(seq 10 29))
+readreplay derive -q -o many.rrm "$spec" many/all.fq
+timeout 20 readreplay verify -q many.rrm "$spec" && ok "20 folders with 5 equally named files each are resolved quickly" || bad "20 folders with equal file names: failed or took more than 20 s"
+rm many/d29/c4.fq
+timeout 20 readreplay verify -q many.rrm "$spec" 2> many.err; [ $? -eq 1 ] && grep -q "do not hold" many.err && ok "...and a missing file is reported quickly" || bad "20 folders, one file missing"
 # two empty named pipes, read in either order
 : > e1; : > e2; mkfifo p1 p2; hang=0
 for order in 'p1 p2' 'p2 p1'; do
@@ -579,7 +586,12 @@ PYEOF
     readreplay-clean -1 "$R1" -2 "$R2" -x host -o so.rrm -t 2 --emit - 2> /dev/null > so.fq
     same "--emit - (stdout) == interleaved apply" so.fq inter.fq
     mkdir -p statdir; cp so.rrm so.keep 2> /dev/null || true
-    expect_fail "readreplay-clean --stats onto a folder is refused" "is a folder" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats statdir
+    cp "${R1%%;*}" ./-; cp ./- dash.keep
+    expect_fail "readreplay-clean -o - is refused" "needs a file name" readreplay-clean -1 ./- -2 "${R2%%;*}" -x host -o - -t 2
+    cmp -s ./- dash.keep && ok "raw file named '-' is unchanged" || bad "raw file named '-' was changed"; rm -f ./-
+    mkfifo st.pipe; expect_fail "readreplay-clean --stats onto a named pipe is refused" "not a regular file" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats st.pipe
+    [ -p st.pipe ] && ok "the named pipe is still a pipe" || bad "the named pipe was replaced"
+    expect_fail "readreplay-clean --stats onto a folder is refused" "is a folder|not a regular file" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats statdir
     expect_fail "readreplay-clean --stats in a missing folder fails before the run" "does not exist" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats nodir/s.json
     [ ! -e st.rrm ] && ok "no mask after a refused --stats" || bad "mask written although --stats was refused"
     ls -d .readreplay-clean.* > /dev/null 2>&1 && bad "staging folder left behind" || ok "no staging folder left behind"
