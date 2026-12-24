@@ -58,6 +58,12 @@ co = zlib.compressobj(6, zlib.DEFLATED, -15); body = co.compress(raw) + co.flush
 h = bytes([0x1f, 0x8b, 8, 0x02 | 0x04 | 0x08 | 0x10, 0, 0, 0, 0, 0, 3]) + struct.pack("<H", 6) + b"ABCDEF" + b"name.fq\0" + b"a comment\0"
 h += struct.pack("<H", zlib.crc32(h) & 0xffff)                   # header with extra field, name, comment, header CRC
 w("gz_header.fq.gz", h + body + struct.pack("<II", zlib.crc32(raw), len(raw) & 0xffffffff))
+b = bytearray(h + body + struct.pack("<II", zlib.crc32(raw), len(raw) & 0xffffffff)); b[len(h) - 1] ^= 1; w("gz_badhcrc.fq.gz", b)
+b = bytearray(d); b[2] = 7; w("gz_badmethod.fq.gz", b)
+b = bytearray(d); b[3] |= 0x80; w("gz_badflags.fq.gz", b)
+b = bytearray(members[0]); b[10] |= 6; w("gz_badblock.fq.gz", b)  # reserved block type
+w("gz_junk.fq.gz", d + b"junk")
+w("gz_onlyheader.fq.gz", d[:7])
 PYEOF
 readreplay apply -q --names raw -o gz_ref.fq - sample_L001_R1.fastq.gz
 for g in gz_multi gz_header; do
@@ -68,6 +74,27 @@ expect_fail "gzip input: wrong CRC-32 in the trailer is detected" "incorrect dat
 expect_fail "gzip input: wrong length in the trailer is detected" "incorrect length check" readreplay apply -q -o /dev/null - gz_badlen.fq.gz
 expect_fail "gzip input: wrong CRC-32 of a member in the middle is detected" "incorrect data check" readreplay apply -q -o /dev/null - gz_multi_badcrc.fq.gz
 expect_fail "gzip input: truncated file is detected" "truncated" readreplay apply -q -o /dev/null - gz_short.fq.gz
+expect_fail "gzip input: wrong CRC of the header is detected" "header crc mismatch" readreplay apply -q -o /dev/null - gz_badhcrc.fq.gz
+expect_fail "gzip input: unknown compression method" "unknown compression method" readreplay apply -q -o /dev/null - gz_badmethod.fq.gz
+expect_fail "gzip input: unknown header flags" "unknown header flags" readreplay apply -q -o /dev/null - gz_badflags.fq.gz
+expect_fail "gzip input: damaged compressed data" "corrupt gzip data" readreplay apply -q -o /dev/null - gz_badblock.fq.gz
+expect_fail "gzip input: junk after the last member" "unexpected data after gzip" readreplay apply -q -o /dev/null - gz_junk.fq.gz
+expect_fail "gzip input: file ends in the header" "truncated" readreplay apply -q -o /dev/null - gz_onlyheader.fq.gz
+# one producer that writes 40 MB to R1, then 40 MB to R2, and so on: works only because each input is read ahead
+mkfifo ahead1 ahead2
+timeout 60 readreplay apply -q --stats ahead.json -o /dev/null - ahead1 ahead2 & ahead_pid=$!
+timeout 60 python3 - <<'PYEOF'
+f = [open("ahead1", "wb"), open("ahead2", "wb")]
+s = b"\n" + b"ACGTA" * 30 + b"\n+\n" + b"IIIII" * 30 + b"\n"
+n, per = 0, 40_000_000 // 320
+for turn in range(2):
+    for m in (0, 1):
+        f[m].write(b"".join(b"@r%d/%d" % (n + i, m + 1) + s for i in range(per)))
+        f[m].flush()
+    n += per
+PYEOF
+wait "$ahead_pid" && grep -q '"pairs_raw": 250000' ahead.json && ok "named pipes written in turns of 40 MB per mate do not deadlock" \
+    || bad "named pipes written in turns of 40 MB per mate"
 n=$(($(wc -l < all.fq) / 8)); [ "$n" -eq 6000 ] && ok "pass-through keeps 6000 pairs" || bad "pass-through pairs $n"
 zcat sample_L001_R1.fastq.gz sample_L002_R1.fastq.gz > plain_R1.fq
 zcat sample_L001_R2.fastq.gz sample_L002_R2.fastq.gz | sed 's/$/\r/' > crlf_R2.fq

@@ -11,8 +11,11 @@
 #include <unistd.h>
 #include <zlib.h>
 
-#define BLOCK_CAP (1u << 20)     /* new decompressed bytes per block */
-#define IN_CAP (1u << 20)        /* compressed read size */
+#define BLOCK_CAP ((size_t)RR_BLOCK_KB << 10)   /* new decompressed bytes per block (rr.h) */
+#define IN_CAP (1u << 20)                       /* compressed read size */
+
+_Static_assert(RR_BLOCK_KB >= 1 && RR_BLOCK_KB <= 1024 * 1024, "RR_BLOCK_KB out of range");
+_Static_assert(RR_QN >= 2 && RR_QN <= 65536, "RR_QN out of range");
 
 /* ---------------- queues ---------------- */
 static void q_init(queue_t *q) {
@@ -34,17 +37,6 @@ static block_t *q_get(queue_t *q) {
     while (q->cnt == 0) pthread_cond_wait(&q->ne, &q->mu);
     block_t *b = q->slot[q->head];
     q->head = (q->head + 1) % RR_QN;
-    q->cnt--;
-    pthread_cond_signal(&q->nf);
-    pthread_mutex_unlock(&q->mu);
-    return b;
-}
-
-/* newest entry first: for the pool of free blocks, so the block used last is used again */
-static block_t *q_get_newest(queue_t *q) {
-    pthread_mutex_lock(&q->mu);
-    while (q->cnt == 0) pthread_cond_wait(&q->ne, &q->mu);
-    block_t *b = q->slot[(q->head + q->cnt - 1) % RR_QN];
     q->cnt--;
     pthread_cond_signal(&q->nf);
     pthread_mutex_unlock(&q->mu);
@@ -89,6 +81,18 @@ static size_t need(src_t *s, size_t k) {
     return s->in_len - s->in_pos;
 }
 
+/* Before each gzip member: zlib leaves the CRC-32 and length of the data to us (own_check), except where
+ * the header carries a CRC of its own (flag FHCRC, very rare), which only zlib checks. */
+static void member_start(src_t *s) {
+    s->own_check = 0;
+    s->gz_crc = s->gz_len = 0;
+#if defined(ZLIB_VERNUM) && ZLIB_VERNUM >= 0x1290
+    const int fhcrc = need(s, 4) >= 4 && (s->in[s->in_pos + 3] & 2);
+    if (inflateValidate(&s->z, fhcrc) != Z_OK) die("zlib initialisation failed");
+    s->own_check = !fhcrc;
+#endif
+}
+
 static void src_open(src_t *s, srcfile_t *sf, int want_md5) {
     memset(s, 0, sizeof *s);
     s->sf = sf;
@@ -102,9 +106,7 @@ static void src_open(src_t *s, srcfile_t *sf, int want_md5) {
         s->mode = 2;
         if (inflateInit2(&s->z, 15 + 16) != Z_OK) die("zlib initialisation failed");
         s->z_init = 1;
-#if defined(ZLIB_VERNUM) && ZLIB_VERNUM >= 0x1290
-        s->own_check = inflateValidate(&s->z, 0) == Z_OK;      /* else zlib keeps checking itself */
-#endif
+        member_start(s);
     } else {
         s->mode = 1;
     }
@@ -134,14 +136,16 @@ static size_t src_read(src_t *s, char *dst, size_t cap) {
         if (s->in_len == s->in_pos && need(s, 1) == 0) die("truncated gzip stream in %s", s->sf->path);
         s->z.next_in = s->in + s->in_pos;
         s->z.avail_in = (uInt)(s->in_len - s->in_pos);
-        s->z.next_out = (Bytef *)dst + out;
-        s->z.avail_out = (uInt)(cap - out);
+        const size_t room = cap - out;
+        uint8_t *to = (uint8_t *)dst + out;
+        s->z.next_out = to;
+        s->z.avail_out = (uInt)room;
         const uint8_t *in0 = s->in + s->in_pos;
         int r = inflate(&s->z, Z_NO_FLUSH);
-        const size_t made = (cap - s->z.avail_out) - out, used = (s->in_len - s->z.avail_in) - s->in_pos;
+        const size_t made = room - s->z.avail_out, used = (s->in_len - s->z.avail_in) - s->in_pos;
         if (s->own_check) {
             if (made) {
-                s->gz_crc = rr_crc32(s->gz_crc, dst + out, made);
+                s->gz_crc = rr_crc32(s->gz_crc, to, made);
                 s->gz_len += (uint32_t)made;
             }
             if (used >= 8) memcpy(s->tail, in0 + used - 8, 8);
@@ -159,13 +163,12 @@ static size_t src_read(src_t *s, char *dst, size_t cap) {
                 const uint32_t len = (uint32_t)t[4] | (uint32_t)t[5] << 8 | (uint32_t)t[6] << 16 | (uint32_t)t[7] << 24;
                 if (crc != s->gz_crc) die("corrupt gzip data in %s (incorrect data check)", s->sf->path);
                 if (len != s->gz_len) die("corrupt gzip data in %s (incorrect length check)", s->sf->path);
-                s->gz_crc = 0;
-                s->gz_len = 0;
             }
             size_t a = need(s, 2);
             if (a == 0) { s->done = 1; break; }
             if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) {
                 inflateReset(&s->z);
+                member_start(s);
                 continue;
             }
             if (all_zero_rest(s)) { s->done = 1; break; }
@@ -206,7 +209,8 @@ static size_t parse(block_t *b, const char *where) {
         size_t ps = p0 + l1 + 1;
         if (ps >= b->len || (l2 = line_at(b->d, ps, b->len)) < 0) return p0;
         size_t pp = ps + l2 + 1;
-        if (pp >= b->len || (l3 = line_at(b->d, pp, b->len)) < 0) return p0;
+        if (pp + 1 < b->len && b->d[pp + 1] == '\n' && b->d[pp] != '\n') l3 = 1;     /* a bare '+' */
+        else if (pp >= b->len || (l3 = line_at(b->d, pp, b->len)) < 0) return p0;
         size_t pq = pp + l3 + 1;
         if (pq >= b->len || (l4 = line_at(b->d, pq, b->len)) < 0) return p0;
         if (b->d[p0] != '@' || b->d[pp] != '+') die("invalid FASTQ record in %s", where);
@@ -219,12 +223,15 @@ static size_t parse(block_t *b, const char *where) {
             b->rcap = b->rcap ? 2 * b->rcap : 4096;
             b->r = xrealloc(b->r, (size_t)b->rcap * sizeof(rec_t));
         }
-        size_t h = p0 + 1, te = h;
-        while (te < h + (size_t)hl && b->d[te] != ' ' && b->d[te] != '\t') te++;
+        const size_t h = p0 + 1;
+        size_t tl = hl > 0 ? (size_t)hl : 0;                     /* first token: up to a blank or tab */
+        const char *e = memchr(b->d + h, ' ', tl);
+        if (e) tl = (size_t)(e - (b->d + h));
+        if ((e = memchr(b->d + h, '\t', tl))) tl = (size_t)(e - (b->d + h));
         rec_t *r = &b->r[b->n++];
         r->h = (uint32_t)h;
         r->hl = (uint32_t)hl;
-        r->tl = (uint32_t)(te - h);
+        r->tl = (uint32_t)tl;
         r->s = (uint32_t)ps;
         r->sl = (uint32_t)sl;
         r->q = (uint32_t)pq;
@@ -241,12 +248,13 @@ static void *reader_main(void *arg) {
         src_open(&S, &R->files[fi], R->want_md5);
         const char *fname = R->files[fi].path;
         for (;;) {
-            block_t *b = q_get_newest(&R->empty);
+            block_t *b = q_get(&R->empty);
             b->len = 0;
             size_t target = ncarry + BLOCK_CAP;
             if (b->cap < target + 1) {
-                b->cap = target + 1;
-                b->d = xrealloc(b->d, b->cap);
+                b->cap = target + target / 16 + 1;     /* some room for a longer carry next time */
+                free(b->d);                            /* the old content is not needed */
+                b->d = xmalloc(b->cap);
             }
             if (b->cap > (size_t)UINT32_MAX) die("FASTQ record too large in %s", fname);
             if (ncarry) {
