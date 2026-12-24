@@ -475,6 +475,13 @@ PYEOF
     expect_ok "readreplay-clean --ont --no-dehosted" readreplay-clean --ont --no-dehosted -U lrc/ont -x lrc.ont.mmi -o lrc_on.rrm -t 2
     readreplay apply -q --names raw -o lrc_on_a.fq lrc_on.rrm lrc/ont
     same "--ont --no-dehosted: same clean reads" lrc_on_a.fq lrc_o_e.fq
+    # interrupted run: the steps downstream of the stopped one see the end of their input and may finish normally
+    printf '#!/bin/bash\n[ "$1" = --version ] && { echo "chopper 0"; exit 0; }\nexec sleep 30\n' > slowchop; chmod +x slowchop
+    rm -f lrc_int.rrm
+    readreplay-clean --ont --chopper ./slowchop -U lrc/ont -x lrc.ont.mmi -o lrc_int.rrm -t 2 2> lrc_int.err & ip=$!
+    sleep 3; kill -TERM "$ip"; wait "$ip"; rc=$?; sleep 0.5
+    [ "$rc" -ne 0 ] && [ -z "$(ls lrc_int.rrm* 2> /dev/null)" ] && ok "an interrupted run leaves no mask" \
+        || bad "interrupted run (rc=$rc) left: $(ls lrc_int.rrm* 2> /dev/null)"
     expect_ok "readreplay-clean --hifi" readreplay-clean --hifi -U lrc/hifi -x lrc.hifi.mmi -o lrc_h.rrm -t 2 --emit lrc_h_e.fq
     zcat lrc/hifi/run_0.fastq.gz lrc/hifi/run_1.fastq.gz lrc/hifi/run_2.fastq.gz lrc/hifi/run_3.fastq.gz \
         | minimap2 -a --secondary=no -x map-hifi -t 2 lrc.hifi.mmi - 2> /dev/null | samtools view -f 4 - | samtools fastq - 2> /dev/null > lrc_h_ref.fq

@@ -242,11 +242,15 @@ fi
 
 # ---------------- provenance recorded inside the mask ----------------
 W=$(mktemp -d "$TMPD/readreplay-clean.XXXXXX") || die "cannot create temporary directory in $TMPD"
+# from-sam writes the mask under this name; it gets its final name only after all checks. A run that is
+# interrupted (a step may see the end of its input and finish normally) thus never leaves a wrong mask.
+STAGE=$OUT.part$$
 PIDS=()
 cleanup() {
     local p
     for p in "${PIDS[@]:-}"; do [ -n "$p" ] && killtree "$p"; done
     rm -rf -- "$W"
+    rm -f -- "$STAGE"
 }
 trap cleanup EXIT
 trap 'die "interrupted"' INT TERM
@@ -322,7 +326,6 @@ wait_steps() {
     STEP=() RC=()
     NSTEP=0 NDONE=0
 }
-STAGE=$OUT
 EXT_ARGS=()
 [ "$EXT" -eq 0 ] && EXT_ARGS=(--no-dehosted)
 SGL=()
@@ -404,6 +407,7 @@ if [ -n "$LR" ]; then
     if [ "$EXT" -eq 1 ]; then
         grep -q '"dehosted": true' "$SJSON" || { rm -f -- "$OUT"; die "the dehosted set was not recorded (see $SJSON)"; }
     fi
+    mv -f -- "$STAGE" "$OUT" || die "cannot write $OUT"
     if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
     log "done: $(basename -- "$OUT")"
     exit 0
@@ -431,5 +435,6 @@ if [ "$EXT" -eq 1 ]; then
     grep -q '"dehosted": true' "$SJSON" || { rm -f -- "$OUT"; die "the dehosted set was not recorded (see $SJSON)"; }
 fi
 
+mv -f -- "$STAGE" "$OUT" || die "cannot write $OUT"
 if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
 log "done: $(basename -- "$OUT")"
