@@ -506,18 +506,19 @@ char *spec_expand(const char *spec, char *const *names, int nnames) {
         if (!nnames) die("the mask records no raw files for this input; give the files instead of the folder %s", spec);
         for (int i = 0; i < nnames; i++) {
             if (!*names[i] || strchr(names[i], '/')) die("mask records an unusable raw file name: '%s'", names[i]);
-            for (int j = 0; j < i; j++)
+            for (int j = 0; nent == 1 && j < i; j++)
                 if (!strcmp(names[i], names[j]))
-                    die("the mask records two raw files named %s (from different folders); give the files instead of the folder", names[i]);
+                    die("the mask records two raw files named %s (from different folders); give those folders, in the same order, or the files", names[i]);
         }
         if (nent != 1) {
             /* several folders (or folders and files): go through the entries in the order given; a file
              * stands for the next recorded file, a folder for the recorded files that follow and are in it */
-            int i = 0;
+            int i = 0, left = nent;                               /* left: entries after the current one */
             s = xstrdup(spec);
             save = NULL;
             for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save)) {
                 if (!*f) continue;
+                left--;
                 if (!is_dir(f)) {
                     if (o.n) buf_byte(&o, ';');
                     buf_put(&o, f, strlen(f));
@@ -525,7 +526,10 @@ char *spec_expand(const char *spec, char *const *names, int nnames) {
                     continue;
                 }
                 const int i0 = i;
-                for (; i < nnames; i++) {
+                for (; i < nnames - left; i++) {                  /* every later entry needs a file as well */
+                    int twice = 0;                                /* the same name again: the next folder's file */
+                    for (int j = i0; j < i; j++) twice |= !strcmp(names[i], names[j]);
+                    if (twice) break;
                     size_t pl = strlen(f) + strlen(names[i]) + 2;
                     char *p = xmalloc(pl);
                     snprintf(p, pl, "%s/%s", f, names[i]);
@@ -588,6 +592,14 @@ char *spec_expand(const char *spec, char *const *names, int nnames) {
     free(s);
     buf_byte(&o, 0);
     return (char *)o.d;
+}
+
+int spec_has_folder(const char *spec) {
+    char *s = xstrdup(spec), *save = NULL;
+    int n = 0;
+    for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save)) n += *f && is_dir(f);
+    free(s);
+    return n > 0;
 }
 
 void reader_start(reader_t *R, const char *spec_in, int mate, int want_md5) {

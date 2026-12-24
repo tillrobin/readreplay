@@ -138,6 +138,28 @@ zcat sample_L001_R1.fastq.gz sample_L002_R1.fastq.gz > plain_R1.fq
 zcat sample_L001_R2.fastq.gz sample_L002_R2.fastq.gz | sed 's/$/\r/' > crlf_R2.fq
 cat sample_L001_R1.fastq.gz sample_L002_R1.fastq.gz > multi_R1.fq.gz       # two gzip members
 expect_ok "plain + CRLF + multi-member gzip inputs" readreplay apply -q -o all2.fq - multi_R1.fq.gz crlf_R2.fq
+# nothing to write into a named pipe that the consumer has already opened: must end, every time
+mkfifo inorder/e; : > inorder/empty.fq; hang=0
+for _ in $(seq 1 40); do
+    timeout 10 cat inorder/e > /dev/null & rd=$!
+    timeout 5 readreplay apply -q -o inorder/e - inorder/empty.fq || hang=$((hang + 1))
+    wait $rd
+done
+[ "$hang" -eq 0 ] && ok "no reads into a named pipe: ends (40 runs)" || bad "no reads into a named pipe: $hang of 40 runs hung or failed"
+( sleep 0.5; timeout 10 cat inorder/e > inorder/late ) & rd=$!
+timeout 5 readreplay apply -q -o inorder/e - inorder/empty.fq && wait $rd && [ ! -s inorder/late ] \
+    && ok "no reads into a named pipe opened later: the consumer sees the end" || bad "no reads into a named pipe opened later"
+# two folders with a file of the same name (two runs of one sample)
+mkdir -p same/d1 same/d2 same/d3
+printf '@r1\nACGT\n+\nIIII\n' > same/d1/chunk_0.fastq; printf '@r2\nTGCA\n+\nIIII\n' > same/d2/chunk_0.fastq
+printf '@r3\nGGCA\n+\nIIII\n' > same/d2/chunk_1.fastq
+cat same/d1/chunk_0.fastq same/d2/chunk_0.fastq same/d2/chunk_1.fastq > same/clean.fq
+expect_ok "derive from two folders with equal file names" readreplay derive -q -o same/m.rrm "same/d1;same/d2" same/clean.fq
+expect_ok "verify takes the same two folders" readreplay verify -q same/m.rrm "same/d1;same/d2"
+readreplay apply -q --names raw -o same/out.fq same/m.rrm "same/d1;same/d2"; same "apply from two folders with equal file names" same/out.fq same/clean.fq
+expect_fail "folders in another order are refused" "bytes|checksum|differ|record" readreplay verify -q same/m.rrm "same/d2;same/d1"
+expect_fail "one folder for files of two folders is refused" "two raw files named" readreplay verify -q same/m.rrm same/d1
+expect_ok "a list of files may end in ';'" readreplay apply -q -o /dev/null - "plain_R1.fq;" "crlf_R2.fq;"
 same "mixed input formats give identical stream" all.fq all2.fq
 
 # ---------- derive: order of the cleaned reads, trims, duplicates, bad input (no external tools needed) ----------
@@ -495,6 +517,7 @@ PYEOF
     expect_fail "--chopper without --ont/--hifi is refused" "need --ont or --hifi" readreplay-clean -U "${L1[0]:-$R1}" -x host -o co.rrm --chopper chopper
     readreplay-clean -1 "$R1" -2 "$R2" -x host -o so.rrm -t 2 --emit - 2> /dev/null > so.fq
     same "--emit - (stdout) == interleaved apply" so.fq inter.fq
+    expect_fail "an option without its value gives a clear message" "needs a value" readreplay-clean -1 "$R1" -2
     expect_fail "bowtie2 options that break the contract are refused" "must not" \
         readreplay-clean -1 "$R1" -2 "$R2" -x host -o y.rrm --bowtie2-options "--very-sensitive-local -k 5"
     # small input (less than one pipe buffer per mate): readers that open their pipes late

@@ -27,6 +27,7 @@ char *read_text_file(const char *path, size_t max_bytes);
 void iso_time_now(char out[32]);
 const char *base_name(const char *path);
 char *spec_expand(const char *spec, char *const *names, int nnames);
+int spec_has_folder(const char *spec);
 void json_str(FILE *f, const char *s);       /* writes a JSON string literal */
 
 typedef struct { uint8_t *d; size_t n, cap; } buf_t;

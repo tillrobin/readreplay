@@ -200,7 +200,7 @@ static void add_section(buf_t *table, buf_t *data, uint32_t id, const uint8_t *r
     }
     if (!best) die("compression failed");
     put_u32(table, id);
-    put_u32(table, (uint32_t)crc32(0, best, (uInt)best_len));
+    put_u32(table, rr_crc32(0, best, best_len));
     put_u64(table, (uint64_t)raw_len);
     put_u64(table, (uint64_t)best_len);
     buf_put(data, best, best_len);
@@ -293,7 +293,7 @@ static uint64_t write_file(const char *path, uint64_t n_raw, uint64_t n_kept, co
     put_u32(&hdr, 0);            /* reserved */
     if (hdr.n != HDR_FIXED) die("internal: header size");
     buf_put(&hdr, table->d, table->n);
-    put_u32(&hdr, (uint32_t)crc32(0, hdr.d, (uInt)hdr.n));
+    put_u32(&hdr, rr_crc32(0, hdr.d, hdr.n));
 
     size_t pl = strlen(path);
     char *tmp = xmalloc(pl + 16);
@@ -359,7 +359,7 @@ void mask_read(const char *path, mask_t *M) {
     if (nsec == 0 || nsec > MAX_SECTIONS) die("%s: implausible section count %u", path, nsec);
     size_t hl = HDR_FIXED + (size_t)nsec * SEC_ENTRY;
     if (fl < hl + 4) die("%s: truncated header", path);
-    if ((uint32_t)crc32(0, d, (uInt)hl) != get_u32(d + hl)) die("%s: header checksum mismatch (file damaged)", path);
+    if (rr_crc32(0, d, hl) != get_u32(d + hl)) die("%s: header checksum mismatch (file damaged)", path);
     M->n_raw = get_u64(d + 16);
     M->n_kept = get_u64(d + 24);
     M->bases[0] = get_u64(d + 32);
@@ -378,7 +378,7 @@ void mask_read(const char *path, mask_t *M) {
         uint32_t id = get_u32(e), crc = get_u32(e + 4);
         uint64_t raw_len = get_u64(e + 8), zl = get_u64(e + 16);
         if (zl > fl - pos) die("%s: section %u exceeds file size", path, id);
-        if ((uint32_t)crc32(0, d + pos, (uInt)zl) != crc) die("%s: checksum mismatch in section %s", path, sec_name(id));
+        if (rr_crc32(0, d + pos, zl) != crc) die("%s: checksum mismatch in section %s", path, sec_name(id));
         for (int j = 0; j < M->nsecs; j++)
             if (M->secs[j].id == id) die("%s: duplicate section %s (%u)", path, sec_name(id), id);
         M->secs[M->nsecs++] = (secref_t){ id, crc, raw_len, zl, d + pos };

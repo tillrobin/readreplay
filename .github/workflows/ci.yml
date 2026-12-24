@@ -13,7 +13,9 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y -q zlib1g-dev nasm bowtie2 trimmomatic python3-pip
           pip install --break-system-packages kneaddata==0.12.4 hostile==2.0.2
-          sudo apt-get install -y -q samtools
+          sudo apt-get install -y -q samtools minimap2
+          cargo install --locked --quiet chopper --version 0.15.0
+          minimap2 --version && chopper --version      # without these the long-read tests would be skipped
           RUSTFLAGS="-C target-cpu=native" cargo install --locked --quiet deacon --version 0.20.0
       - name: Build
         run: make CFLAGS="-O2 -Werror"

@@ -123,8 +123,8 @@ differs between read types:
 |---|---|---|---|---|
 | Illumina, pairs | `-1 R1 -2 R2` | bowtie2 | `MASK R1 R2` | [step 1](#1-first-run-clean-and-record) |
 | Illumina, single-end | `-U READS` | bowtie2 | `MASK READS` | [step 5](#5-single-end-reads) |
-| Nanopore | `--ont -U READS` | minimap2, `map-ont` | `MASK READS` | [step 6](#6-long-reads-nanopore-and-pacbio-hifi) |
-| PacBio HiFi | `--hifi -U READS` | minimap2, `map-hifi` | `MASK READS` | [step 6](#6-long-reads-nanopore-and-pacbio-hifi) |
+| Nanopore | `--ont -U READS` | minimap2, `map-ont` | `--names raw MASK READS` | [step 6](#6-long-reads-nanopore-and-pacbio-hifi) |
+| PacBio HiFi | `--hifi -U READS` | minimap2, `map-hifi` | `--names raw MASK READS` | [step 6](#6-long-reads-nanopore-and-pacbio-hifi) |
 
 Raw reads are FASTQ files, gzipped or not. Steps 1 to 4 show read pairs.
 

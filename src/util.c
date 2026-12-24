@@ -21,6 +21,9 @@ void rr_remove_on_error(const char *path) {
 }
 
 void die(const char *fmt, ...) {
+    /* several threads can fail at once: only the first reports, cleans up and ends the program */
+    static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&mu);
     va_list a;
     va_start(a, fmt);
     fprintf(stderr, "readreplay %s: error: ", rr_cmd);

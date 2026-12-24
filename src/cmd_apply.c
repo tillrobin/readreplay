@@ -60,7 +60,7 @@ static char *expand_with_mask(const mask_t *M, const char *spec, int mate) {
     static char *const none[1] = { NULL };
     char **v = M->rawfiles ? rawfile_names(M->rawfiles, mate, &n) : NULL;
     char *r = spec_expand(spec, v ? (char *const *)v : M->rawfiles ? none : NULL, n);
-    if (!M->rawfiles && strcmp(r, spec)) {
+    if (!M->rawfiles && spec_has_folder(spec)) {
         free(r);
         die("mask has no record of the raw files; give the files instead of the folder %s", spec);
     }
@@ -81,6 +81,7 @@ static void split_spec(const char *spec, char ***files, int *n) {
     free(s);
 }
 
+#include <errno.h>
 #include <sys/stat.h>
 /* Compare file count and sizes with the record in the mask (cheap; catches swapped or wrong files). */
 void size_check(const mask_t *M, const char *spec1, const char *spec2) {
@@ -104,7 +105,7 @@ void size_check(const mask_t *M, const char *spec1, const char *spec2) {
         }
         for (int i = 0; i < nf; i++) {
             struct stat st;
-            stat(files[i], &st);
+            if (stat(files[i], &st)) die("cannot read %s: %s", files[i], strerror(errno));
             for (int j = 0; j < nv; j++) {
                 if (v[j].mate != m + 1 || v[j].index != i + 1) continue;
                 if ((unsigned long long)st.st_size != v[j].size) {

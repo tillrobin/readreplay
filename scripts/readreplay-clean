@@ -76,6 +76,10 @@ ADAPTERS="" TRIM_OPTS="" BT2_OPTS="--very-sensitive-local" TRIMMO_CMD="" STATS="
 LR="" MINLEN_LR="" MINQ_LR="" MM2_OPTS="" CHOPPER_CMD=chopper NAMES_SET=0 SHORT_OPTS_SET="" CHOPPER_SET=""
 while [ $# -gt 0 ]; do
     case "$1" in
+        --ont|--hifi|--no-dehosted|--dehosted|-h|--help|-V|--version) ;;
+        -*) [ $# -ge 2 ] || die "$1 needs a value (see --help)" ;;
+    esac
+    case "$1" in
         -1) R1=$2; shift 2 ;;
         -2) R2=$2; shift 2 ;;
         -U) RU=$2; shift 2 ;;
@@ -230,6 +234,9 @@ if [ -z "$TRIM_OPTS" ]; then
                 fi
             fi
             [ -r "$ADAPTERS" ] || die "cannot read adapter file $ADAPTERS"
+            for o in "${OUTS[@]:-}"; do     # the adapter file may have been found only now
+                [ -z "$o" ] || [ ! "$o" -ef "$ADAPTERS" ] || die "output $o is one of the input files"
+            done
             if [ "$SE" -eq 1 ]; then
                 TRIM_OPTS="MINLEN:60 ILLUMINACLIP:$ADAPTERS:2:30:10 SLIDINGWINDOW:4:20 MINLEN:$MINLEN"
             else

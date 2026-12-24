@@ -87,11 +87,23 @@ are refused by 0.2.x and older.
   | | `verify` | 25.9 s | 17.2 s | 8.4 s | 379 -> 253 MB |
   | | `derive` | 73.2 s | 24.0 s | 15.1 s | 2059 -> 813 MB |
   | ERR2589086 (3.1 M pairs) | `apply` | 5.6 s | 4.8 s | 2.2 s | unchanged |
-  | | `derive` | 9.6 s | 6.1 s | 3.5 s | 412 -> 216 MB |
+  | | `derive` | 9.6 s | 6.1 s | 3.5 s | 412 -> 217 MB |
   | SRR40218810 (Nanopore) | `apply` | 6.0 s | 5.5 s | 2.9 s | unchanged |
 
 ### Fixes, tests and documentation
 
+- `apply`, `from-sam` and the other commands writing into a named pipe: if no read was written (e.g.
+  no read survived), the command could hang at the end, in about 1 run of 50, also inside
+  `readreplay-clean`. Also in 0.2.x.
+- Several folders with files of the same name (e.g. two Nanopore runs of one sample): `readreplay-clean`
+  and `derive` wrote a mask, but `apply` and `verify` then refused the folders. They now take them in
+  the order given.
+- Nextflow: only the bowtie2 index files are staged, not a FASTA or minimap2 index with the same
+  prefix; a missing index is reported before any job starts.
+- If several threads fail at once, one error message is printed instead of mixed ones.
+- `readreplay-clean`: an output onto the adapter file found in the Trimmomatic installation is refused;
+  an option without its value gives a clear message. `readreplay-bench` refuses a price of 0 and folders.
+- CI now installs minimap2 and chopper, so the long-read tests run there.
 - Outputs that would overwrite each other (e.g. `-o` and `--stats`, `-1` and `-2`), the `--meta` file, the
   host index, the adapter file or a log are refused before anything is written; so is a mask onto a pipe,
   device or folder, and a new FASTQ output inside a folder that is being read.
