@@ -1,9 +1,9 @@
 # readreplay mask format, version 1
 
-A mask (file extension `.rrm` by convention) records how a set of raw read pairs was turned into
-cleaned read pairs: which pairs were kept, and how many bases were removed from each end of each
-kept read. Given the raw FASTQ files, the mask is enough to rebuild the cleaned reads exactly.
-Single-end and long reads use the same format, see *Single-end masks*.
+A mask (file extension `.rrm` by convention) records how a set of raw reads was turned into cleaned
+reads: which were kept, and how many bases were removed from each end of each kept read. Given the
+raw FASTQ files, the mask is enough to rebuild the cleaned reads exactly. The text below describes
+read pairs; single-end and long reads use the same format, see *Single-end masks*.
 
 All integers are little-endian. Each section is stored as one zlib stream (RFC 1950). Writers may
 use any compression level and strategy; readers must accept any.
