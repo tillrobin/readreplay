@@ -1,7 +1,7 @@
 {
   "title": "readreplay: compact, verifiable masks instead of cleaned sequencing reads",
   "upload_type": "software",
-  "description": "<p>readreplay records how paired-end reads were cleaned (trimming and host removal) in a compact mask and rebuilds the cleaned reads from the raw reads on demand, verified against checksums. The first run is compatible with KneadData; masks can also be derived from existing KneadData, Hostile or Deacon output. The same mask also yields host-free reads before trimming.</p><p>Source code and documentation: <a href=\"https://github.com/tillrobin/readreplay\">https://github.com/tillrobin/readreplay</a></p>",
+  "description": "<p>readreplay records how sequencing reads were cleaned (trimming or filtering, and host removal) in a compact mask and rebuilds the cleaned reads from the raw reads on demand, verified against checksums. It works with Illumina read pairs and single-end reads, Nanopore and PacBio HiFi reads. For Illumina reads the first run is compatible with KneadData; masks can also be derived from existing KneadData, Hostile or Deacon output. The same mask also yields host-free reads before trimming.</p><p>Source code and documentation: <a href=\"https://github.com/tillrobin/readreplay\">https://github.com/tillrobin/readreplay</a></p>",
   "creators": [
     {
       "name": "Lesker, Till Robin",
@@ -18,6 +18,9 @@
     "FASTQ",
     "read trimming",
     "host removal",
+    "long reads",
+    "Nanopore",
+    "PacBio HiFi",
     "data storage",
     "KneadData",
     "Nextflow"

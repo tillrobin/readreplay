@@ -27,7 +27,9 @@ static void print_rawfiles(FILE *f, const char *tsv) {
 }
 
 int cmd_info(int argc, char **argv) {
-    const char *usage = "usage: readreplay info [--trim-histogram] MASK";
+    const char *usage = "usage: readreplay info [--trim-histogram] MASK\n"
+                        "  prints the contents of a mask as JSON: counts, sizes, raw files, provenance.\n"
+                        "  --trim-histogram: also how many kept reads lost how many bases at each end";
     static struct option lo[] = { { "trim-histogram", no_argument, 0, 't' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 } };
     int hist = 0, c;
     while ((c = getopt_long(argc, argv, "h", lo, NULL)) != -1) {

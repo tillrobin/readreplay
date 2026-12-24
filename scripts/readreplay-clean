@@ -6,7 +6,7 @@
 # Optionally the cleaned reads are emitted at the same time (e.g. straight into a profiler).
 set -euo pipefail
 
-VERSION=0.3.0-dev
+VERSION=0.3.0
 PROG=readreplay-clean
 
 usage() {

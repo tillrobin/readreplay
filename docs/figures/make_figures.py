@@ -62,7 +62,7 @@ def load():
     num = ["raw_pairs", "kept_pairs", "mask_bytes_per_raw_pair", "gzip_cleaned_to_mask",
            "raw_gzip_bytes", "cleaned_gzip_bytes", "mask_bytes",
            "kneaddata_wall_s", "readreplay_wall_s", "kneaddata_cpu_s", "readreplay_cpu_s",
-           "gzip_read_cpu_s_per_10M_pairs", "apply_cpu_s_per_10M_pairs"]
+           "gzip_read_cpu_s_per_10M_pairs", "apply_cpu_s_per_10M_pairs", "apply_isal_cpu_s_per_10M_pairs"]
     for r in rows:
         for k in num:
             r[k] = float(r[k])
@@ -208,16 +208,21 @@ def fig_replay(rows, th, out):
     fig, ax = plt.subplots(figsize=(7.2, 7.0))
     fig.subplots_adjust(left=0.22, right=0.96, top=0.90, bottom=0.07)
     fig.patch.set_alpha(0)
-    dumbbell(ax, rows, ys, "gzip_read_cpu_s_per_10M_pairs", "apply_cpu_s_per_10M_pairs", th)
+    for y, r in zip(ys, rows):
+        g, z, i = (r[k + "_cpu_s_per_10M_pairs"] for k in ("gzip_read", "apply", "apply_isal"))
+        ax.plot([min(g, z, i), max(g, z, i)], [y, y], color=th["axis"], linewidth=2, solid_capstyle="round", zorder=1)
+        ax.scatter([g], [y], s=34, marker="s", color=th["alt"], zorder=3, linewidths=0)
+        ax.scatter([z], [y], s=34, marker="o", facecolor=th["page"], edgecolor=th["rr"], zorder=4, linewidths=1.5)
+        ax.scatter([i], [y], s=40, marker="o", color=th["rr"], zorder=4, linewidths=0)
     style_axis(ax, th, ymax)
-    ax.set_xlim(0, 50)
+    ax.set_xlim(0, 40)
     ax.xaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:g} s"))
     ax.set_title("CPU time per 10 million raw pairs", loc="left", fontsize=9.5, color=th["text"],
                  fontweight="bold", pad=6)
     run_labels(ax, rows, ys, headers, th)
-    h = [Line2D([], [], marker="s", linestyle="", color=th["alt"], markersize=6, label="read stored gzipped cleaned reads"),
-         Line2D([], [], marker="o", linestyle="", color=th["rr"], markersize=6.5, label="readreplay apply (raw reads + mask)")]
-    leg = fig.legend(handles=h, loc="upper left", bbox_to_anchor=(0.02, 0.985), ncol=2, frameon=False,
+    h = [Line2D([], [], marker="s", linestyle="", color=th["alt"], markersize=6, label="read stored gzipped cleaned reads")]
+    h += apply_handles(th)
+    leg = fig.legend(handles=h, loc="upper left", bbox_to_anchor=(0.02, 0.985), ncol=3, frameon=False,
                      fontsize=9, handletextpad=0.3, columnspacing=1.6)
     for t in leg.get_texts():
         t.set_color(th["text"])
@@ -225,36 +230,54 @@ def fig_replay(rows, th, out):
     plt.close(fig)
 
 
-def break_even(r):
-    """Reads per month above which keeping the gzipped cleaned reads in S3 Standard is cheaper
-    than replaying them: monthly storage cost / extra CPU cost of one replay."""
-    extra_cpu_s = (r["apply_cpu_s_per_10M_pairs"] - r["gzip_read_cpu_s_per_10M_pairs"]) * r["raw_pairs"] / 1e7
+def apply_handles(th):
+    """Legend entries of the two builds of readreplay apply."""
+    return [Line2D([], [], marker="o", linestyle="", color=th["rr"], markersize=6.5, label="readreplay apply, ISA-L"),
+            Line2D([], [], marker="o", linestyle="", markerfacecolor=th["page"], markeredgecolor=th["rr"],
+                   markeredgewidth=1.5, markersize=6, label="readreplay apply, zlib")]
+
+
+def break_even(r, apply="apply"):
+    """Analyses per month above which keeping the gzipped cleaned reads in S3 Standard is cheaper
+    than replaying them: monthly storage cost / extra CPU cost of one replay. Infinite (storing never
+    pays off) if the replay needs no more CPU time than reading the stored files.
+    apply: "apply" (zlib) or "apply_isal"."""
+    extra_cpu_s = (r[apply + "_cpu_s_per_10M_pairs"] - r["gzip_read_cpu_s_per_10M_pairs"]) * r["raw_pairs"] / 1e7
     if extra_cpu_s <= 0:
-        sys.exit(f"{r['run']}: replay not more expensive than reading gzip; check the timings")
-    storage = r["cleaned_gzip_bytes"] / 1e9 * S3_GB_MONTH
-    return storage / (extra_cpu_s / 3600 * VCPU_HOUR), storage, extra_cpu_s
+        return math.inf
+    return r["cleaned_gzip_bytes"] / 1e9 * S3_GB_MONTH / (extra_cpu_s / 3600 * VCPU_HOUR)
 
 
 def fig_break_even(rows, th, out):
     ys, headers, ymax = layout(rows)
     fig, ax = plt.subplots(figsize=(7.6, 7.0))
-    fig.subplots_adjust(left=0.22, right=0.95, top=0.91, bottom=0.07)
+    fig.subplots_adjust(left=0.22, right=0.95, top=0.89, bottom=0.07)
     fig.patch.set_alpha(0)
-    v = [break_even(r)[0] for r in rows]
+    never, edge = 300000, 100000            # runs without a break-even point stand in a column of their own
+    zl = [min(break_even(r), never) for r in rows]
+    il = [min(break_even(r, "apply_isal"), never) for r in rows]
+    if max(x for x in zl + il if x < never) >= edge:
+        sys.exit("break-even figure: a value runs into the 'never' column; widen the axis")
     # dots on a log axis (a bar length has no meaning on a log scale)
-    ax.hlines(ys, 5, v, color=th["axis"], linewidth=1.5, zorder=1)
-    ax.scatter(v, ys, s=40, marker="o", color=th["rr"], linewidths=0, zorder=3)
+    ax.axvspan(edge, 900000, color=th["tint_rr"], linewidth=0, zorder=0)
+    ax.hlines(ys, zl, il, color=th["axis"], linewidth=2, zorder=1)
+    ax.scatter(il, ys, s=40, marker="o", color=th["rr"], linewidths=0, zorder=3)
+    ax.scatter(zl, ys, s=[64 if z == i else 34 for z, i in zip(zl, il)], marker="o",
+               facecolor=["none" if z == i else th["page"] for z, i in zip(zl, il)], edgecolor=th["rr"], linewidths=1.5, zorder=4)
     style_axis(ax, th, ymax, log=True)
-    ax.set_xlim(5, 3000)
-    ax.xaxis.set_major_locator(FixedLocator([10, 30, 100, 300, 1000, 3000]))
-    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x:g}"))
+    ax.set_xlim(5, 900000)
+    ax.xaxis.set_major_locator(FixedLocator([10, 100, 1000, 10000, never]))
+    ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: "never" if x == never else f"{x:,.0f}".replace(",", "\u2009")))
     ax.set_title("Analyses per month before storing cleaned reads pays off", loc="left", fontsize=9.5,
-                 color=th["text"], fontweight="bold", pad=18)
-    lo = min(range(len(v)), key=lambda i: v[i])
-    ax.text(v[lo], ys[lo], f"   {v[lo]:.0f}", ha="left", va="center", fontsize=8, color=th["text"])
-    med = statistics.median(v)
-    ax.axvline(med, color=th["text2"], linewidth=1, linestyle=(0, (3, 2)), zorder=4)
-    ax.text(med, -0.75, f" median {med:.0f}", ha="left", va="bottom", fontsize=7.5, color=th["text2"])
+                 color=th["text"], fontweight="bold", pad=6)
+    for v, dy in ((zl, 0), (il, 0)):
+        lo = min(range(len(v)), key=lambda i: v[i])
+        ax.text(v[lo], ys[lo] + dy, f"{v[lo]:.0f}   " if v is zl else f"   {v[lo]:.0f}", ha="right" if v is zl else "left",
+                va="center", fontsize=8, color=th["text"], zorder=5)
+    leg = fig.legend(handles=apply_handles(th), loc="upper left", bbox_to_anchor=(0.21, 0.985), ncol=2, frameon=False,
+                     fontsize=9, handletextpad=0.3, columnspacing=1.6)
+    for t in leg.get_texts():
+        t.set_color(th["text"])
     run_labels(ax, rows, ys, headers, th)
     fig.savefig(out, transparent=True, metadata={"Date": None})
     plt.close(fig)
@@ -547,9 +570,9 @@ def fig_overview(th, out):
                 arrowprops=dict(arrowstyle="-|>", color=th["text2"], lw=1.8, shrinkA=0, shrinkB=0))
     ax.text(xs[2] + 2.5, yr + h * 0.62, "cleaned set only; after verify,\nthe cleaned files are\nno longer needed",
             ha="left", va="center", fontsize=9, color=th["text2"], style="italic")
-    box(xs[0], yt, w, h, "Raw reads", "R1 + R2 .fastq.gz, kept", th["axis"])
-    box(xs[1], yt, w, h, "readreplay-clean", "trim + remove host", th["rr"])
-    box(xs[2], yt, w + 2, h, "Mask (.rrm)", "~0.4 byte per read pair", th["rr"])
+    box(xs[0], yt, w, h, "Raw reads", "Illumina, Nanopore, HiFi", th["axis"])
+    box(xs[1], yt, w, h, "readreplay-clean", "trim or filter, remove host", th["rr"])
+    box(xs[2], yt, w + 2, h, "Mask (.rrm)", "~0.4 byte per Illumina pair", th["rr"])
     arrow(xs[0] + w, yt + h / 2, xs[1], yt + h / 2)
     arrow(xs[1] + w, yt + h / 2, xs[2], yt + h / 2)
     # every analysis: one replay, two read sets
@@ -570,7 +593,7 @@ def fig_overview(th, out):
     ax.annotate("", xy=(xs[0] + w * 0.80, yb + h + 0.4), xytext=(xs[2] + w / 2, yt - 0.4),
                 arrowprops=dict(arrowstyle="-|>", color=th["text2"], lw=1.4, linestyle=(0, (4, 3)),
                                 connectionstyle="arc3,rad=-0.10", shrinkA=2, shrinkB=2))
-    ax.text(36, 28.6, "cleaned and host-free reads are not stored", ha="center", va="center", fontsize=10,
+    ax.text(36, 28.6, "only raw reads and mask are stored", ha="center", va="center", fontsize=10,
             color=th["text2"], style="italic")
     fig.savefig(out, transparent=True, metadata={"Date": None})
     plt.close(fig)
@@ -703,8 +726,10 @@ def main():
     cpu = [r["readreplay_cpu_s"] / r["kneaddata_cpu_s"] for r in rows]
     print(f"wall-clock speed-up: median {statistics.median(wall):.2f} (range {min(wall):.2f}-{max(wall):.2f})")
     print(f"CPU ratio readreplay/KneadData: median {statistics.median(cpu):.2f} (range {min(cpu):.2f}-{max(cpu):.2f})")
-    be = sorted((break_even(r)[0], r["run"], r["project"]) for r in rows)
-    print(f"break-even analyses per month: min {be[0][0]:.0f} ({be[0][1]}, {be[0][2]}), median {statistics.median(b[0] for b in be):.0f}, max {be[-1][0]:.0f}")
+    for lab, key in (("zlib", "apply"), ("ISA-L", "apply_isal")):
+        be = sorted((break_even(r, key), r["run"]) for r in rows)
+        print(f"break-even analyses per month, {lab}: min {be[0][0]:.0f} ({be[0][1]}), median {statistics.median(b[0] for b in be):.0f}, "
+              f"storing never pays off in {sum(b[0] == math.inf for b in be)} of {len(be)} runs")
     raw = sum(r["raw_gzip_bytes"] for r in rows); cl = sum(r["cleaned_gzip_bytes"] for r in rows)
     mk = sum(r["mask_bytes"] for r in rows)
     print(f"gzip raw {raw / 1e9:.1f} GB, gzip cleaned {cl / 1e9:.1f} GB ({100 * cl / raw:.0f} % of raw), masks {mk / 1e6:.1f} MB")
