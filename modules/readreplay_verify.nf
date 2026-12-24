@@ -4,7 +4,7 @@ process READREPLAY_VERIFY {
     publishDir "${params.outdir}/logs", mode: params.publish_dir_mode, pattern: '*.json'
 
     input:
-    tuple val(meta), path(mask), path(r1, stageAs: 'raw1/*'), path(r2, stageAs: 'raw2/*')
+    tuple val(meta), path(mask), path(r1, stageAs: 'raw1/?/*'), path(r2, stageAs: 'raw2/?/*')
 
     output:
     tuple val(meta), path("${meta.id}.verify.json"), emit: stats

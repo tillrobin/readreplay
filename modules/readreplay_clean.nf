@@ -5,7 +5,7 @@ process READREPLAY_CLEAN {
     publishDir "${params.outdir}/logs", mode: params.publish_dir_mode, pattern: '*.{log,json}'
 
     input:
-    tuple val(meta), path(r1, stageAs: 'raw1/*'), path(r2, stageAs: 'raw2/*')
+    tuple val(meta), path(r1, stageAs: 'raw1/?/*'), path(r2, stageAs: 'raw2/?/*')
     path index_files
     val index_name
 

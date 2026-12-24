@@ -266,6 +266,12 @@ PYEOF
             fi
         done
     fi
+    # ---------- folders as input of readreplay-clean (default trimming needs the first read length) ----------
+    mkdir -p dir1 dir2; IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
+    cp "${L1[@]}" dir1/; cp "${L2[@]}" dir2/
+    expect_ok "readreplay-clean with folders for R1 and R2" readreplay-clean -1 dir1 -2 dir2 -x host -o dirs.rrm -t 2
+    [ "$(readreplay info dirs.rrm | grep -o '"checksum": "[0-9a-f]*"')" = "$(readreplay info s.rrm | grep -o '"checksum": "[0-9a-f]*"')" ] \
+        && ok "folders: same checksum as the list of files" || bad "folders: checksum differs from the list of files"
     # ---------- masks from other host-removal tools (derive) ----------
     IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
     zcat "${L1[@]}" > o_raw_1.fq; zcat "${L2[@]}" > o_raw_2.fq
@@ -483,6 +489,13 @@ PYEOF
     expect_ok "readreplay-clean --ont --no-dehosted" readreplay-clean --ont --no-dehosted -U lrc/ont -x lrc.ont.mmi -o lrc_on.rrm -t 2
     readreplay apply -q --names raw -o lrc_on_a.fq lrc_on.rrm lrc/ont
     same "--ont --no-dehosted: same clean reads" lrc_on_a.fq lrc_o_e.fq
+    # interrupted run: the steps downstream of the stopped one see the end of their input and may finish normally
+    printf '#!/bin/bash\n[ "$1" = --version ] && { echo "chopper 0"; exit 0; }\nexec sleep 30\n' > slowchop; chmod +x slowchop
+    rm -f lrc_int.rrm
+    readreplay-clean --ont --chopper ./slowchop -U lrc/ont -x lrc.ont.mmi -o lrc_int.rrm -t 2 2> lrc_int.err & ip=$!
+    sleep 3; kill -TERM "$ip"; wait "$ip"; rc=$?; sleep 0.5
+    [ "$rc" -ne 0 ] && [ -z "$(ls lrc_int.rrm* 2> /dev/null)" ] && ok "an interrupted run leaves no mask" \
+        || bad "interrupted run (rc=$rc) left: $(ls lrc_int.rrm* 2> /dev/null)"
     expect_ok "readreplay-clean --hifi" readreplay-clean --hifi -U lrc/hifi -x lrc.hifi.mmi -o lrc_h.rrm -t 2 --emit lrc_h_e.fq
     zcat lrc/hifi/run_0.fastq.gz lrc/hifi/run_1.fastq.gz lrc/hifi/run_2.fastq.gz lrc/hifi/run_3.fastq.gz \
         | minimap2 -a --secondary=no -x map-hifi -t 2 lrc.hifi.mmi - 2> /dev/null | samtools view -f 4 - | samtools fastq - 2> /dev/null > lrc_h_ref.fq
@@ -492,12 +505,71 @@ PYEOF
     expect_fail "--ont needs -U" "needs the reads as -U" readreplay-clean --ont -1 lrc/ont -2 lrc/hifi -x lrc.ont.mmi -o x.rrm
     expect_fail "--ont refuses short-read options" "not for long reads" readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --bowtie2-options "--fast"
     expect_fail "--min-length without --ont/--hifi is refused" "need --ont or --hifi" readreplay-clean -U lrc/ont -x lrc.ont.mmi -o x.rrm --min-length 5
+    expect_fail "--min-length with a leading zero is refused (not a JSON number)" "whole number" \
+        readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --min-length 0500
     expect_fail "minimap2 options that break the contract are refused" "must not contain" \
         readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --minimap2-options "-x sr"
     expect_fail "from-sam: secondary alignments are refused" "secondary" \
         bash -c "printf 'x\t256\th\t1\t60\t5M\t*\t0\t0\tACGTA\tIIIII\n' | readreplay from-sam --single -q -o x.rrm lrc/ont"
 else
     skip "minimap2/chopper/samtools not installed: readreplay-clean --ont/--hifi"
+fi
+
+# ---------- masks with false counts (checksums intact) must be refused, not read out of bounds ----------
+python3 - <<'PYEOF'
+import struct, zlib
+def mask(path, n_raw, n_kept, secs):
+    table = data = b""
+    for i, raw in secs:
+        z = zlib.compress(raw)
+        table += struct.pack("<IIQQ", i, zlib.crc32(z), len(raw), len(z)); data += z
+    h = b"\x89RRM\r\n\x1a\n" + struct.pack("<II4Q6I", 1, len(secs), n_raw, n_kept, 0, 0, 0, 0, 0, 0, 0, 0) + table
+    open(path, "wb").write(h + struct.pack("<I", zlib.crc32(h)) + data)
+mask("cnt_kept.rrm", 2**42, 2**42, [(2, b"\1" * 4096), (1, b"\0")])     # trims for far more pairs than the section holds
+mask("cnt_raw.rrm", 2**64 - 1, 0, [(1, b"")])                            # (pairs + 7) / 8 wraps to 0
+mask("cnt_wrap.rrm", 2**62, 2**62, [(2, b"\1" * 4096), (1, b"\0")])     # pairs * 4 wraps to 0
+PYEOF
+expect_fail "mask: more kept pairs than trim values is refused" "too short" readreplay info cnt_kept.rrm
+expect_fail "mask: implausible number of raw pairs is refused (length wraps)" "implausible number" readreplay info cnt_raw.rrm
+expect_fail "mask: implausible number of raw pairs is refused (allocation wraps)" "implausible number" readreplay info cnt_wrap.rrm
+
+# ---------- SAM records of reads without bases and of single bases with quality 9 ('*') ----------
+printf '@r1\nACGT\n+\nIIII\n@r2\n\n+\n\n@r3\nA\n+\n*\n' > star.fq
+samline() { printf '%s\t4\t*\t0\t0\t*\t*\t0\t0\t%s\t%s\n' "$1" "$2" "$3"; }
+{ samline 'r1#0/1' ACGT IIII; samline 'r2#Q/1' '' '*'; samline 'r3#Q/1' A '*'; } > star.sam      # as minimap2 writes them
+expect_ok "from-sam: empty read and one-base read with QUAL '*'" readreplay from-sam --single -q -o star.rrm star.fq star.sam
+expect_ok "...and the mask verifies (clean and dehosted)" readreplay verify -q star.rrm star.fq
+{ samline 'r1#0/1' '*' '*'; } > star_x.sam
+expect_fail "from-sam: a record without SEQ and QUAL is still refused" "no base qualities" readreplay from-sam --single -q -o x.rrm star.fq star_x.sam
+{ samline 'r1#0/1' '' '*'; } > star_y.sam
+expect_fail "from-sam: an empty SEQ for a read that has bases is refused" "not an unmodified substring" readreplay from-sam --single -q -o x.rrm star.fq star_y.sam
+
+# ---------- an output that is one of the raw files must be refused before it is opened ----------
+cp star.fq own.fq; ln -sf own.fq own_link.fq
+expect_fail "apply -o onto its raw input is refused" "one of the raw input files" readreplay apply -q --no-size-check -o own.fq star.rrm own.fq
+expect_fail "...also through a link and with mask '-'" "one of the raw input files" readreplay apply -q -o own_link.fq - own.fq
+expect_fail "from-sam --emit onto its raw input is refused" "one of the raw input files" readreplay from-sam --single -q --emit own.fq -o x.rrm own.fq star.sam
+same "...and the raw file is untouched" own.fq star.fq
+
+# ---------- Nextflow samplesheet and host index (stub run; needs nextflow) ----------
+if command -v nextflow >/dev/null; then
+    mkdir -p nf/a nf/b
+    printf '@r1\nACGT\n+\nIIII\n' | tee nf/a/x_0.fastq > nf/b/y_0.fastq
+    printf '>h\nACGTACGT\n' > nf/genomeA.fa; printf '>h\nACGTACGTACGT\n' > nf/genomeB.fa
+    printf 'sample,fastq_1,fastq_2,platform\nlr,%s,,ont\n' "$W/nf/a" > nf/one.csv
+    printf 'sample,fastq_1,fastq_2,platform\nlr,%s,,ont\nlr,%s,,ont\n' "$W/nf/a" "$W/nf/b" > nf/two.csv
+    printf 'process { withLabel: process_high { cpus = 1; memory = 500.MB }\n withLabel: process_medium { cpus = 1; memory = 500.MB }\n withLabel: process_low { cpus = 1; memory = 500.MB } }\n' > nf/local.config
+    nfrun() { ( cd nf && nextflow run "$ROOT/main.nf" -c local.config -stub-run --outdir res "$@" ); }
+    expect_ok "Nextflow stub: long reads, host genome A" nfrun --input one.csv --host_fasta "$W/nf/genomeA.fa"
+    expect_ok "Nextflow stub: same outdir, host genome B" nfrun --input one.csv --host_fasta "$W/nf/genomeB.fa"
+    [ "$(find nf/res/host_index -name 'genome[AB].*.map-ont.mmi' | wc -l)" -eq 2 ] \
+        && ok "Nextflow: another host genome gets its own stored index" || bad "Nextflow: stored host index reused for another genome"
+    expect_ok "Nextflow stub: two folders for one sample" nfrun --input two.csv --host_fasta "$W/nf/genomeA.fa"
+    mkdir -p nf/l1 nf/l2; for m in 1 2; do cp sample_L001_R$m.fastq.gz nf/l1/s_R$m.fastq.gz; cp sample_L002_R$m.fastq.gz nf/l2/s_R$m.fastq.gz; done
+    printf 'sample,fastq_1,fastq_2\ns,%s,%s\ns,%s,%s\n' "$W/nf/l1/s_R1.fastq.gz" "$W/nf/l1/s_R2.fastq.gz" "$W/nf/l2/s_R1.fastq.gz" "$W/nf/l2/s_R2.fastq.gz" > nf/same.csv
+    expect_ok "Nextflow stub: two lanes with the same file names" nfrun --input same.csv --host_index "$W/host"
+else
+    skip "nextflow not installed: samplesheet and host index tests"
 fi
 
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"

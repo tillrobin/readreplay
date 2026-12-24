@@ -126,7 +126,8 @@ workflow {
             def mmi = channel.fromList(need.findAll { p -> given[p] }.collect { p -> [ p, file(given[p], checkIfExists: true) ] })
             if (build) {
                 def fa = file(params.host_fasta, checkIfExists: true)
-                MINIMAP2_INDEX(channel.fromList(build.collect { p -> [ preset(p), fa ] }))
+                // the stored index is reused by later runs, so its name says which genome it was built from
+                MINIMAP2_INDEX(channel.fromList(build.collect { p -> [ preset(p), "${fa.baseName}.${fa.size()}.${fa.lastModified().intdiv(1000)}", fa ] }))
                 mmi = mmi.mix(MINIMAP2_INDEX.out.mmi.map { pre, f -> [ pre == 'map-ont' ? 'ont' : 'hifi', f ] })
             }
             def ls = channel.fromList(long_.collect { s -> [ s[0].platform, s[0], s[1] ] })

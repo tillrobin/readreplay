@@ -126,8 +126,8 @@ if [ -n "$LR" ]; then
     [ -z "$SHORT_OPTS_SET" ] || die "not for long reads:$SHORT_OPTS_SET"
     [ "$NAMES_SET" -eq 1 ] || NAMES=raw
     if [ "$LR" = ont ]; then MINLEN_LR=${MINLEN_LR:-1000}; MINQ_LR=${MINQ_LR:-10}; else MINLEN_LR=${MINLEN_LR:-0}; MINQ_LR=${MINQ_LR:-0}; fi
-    [[ $MINLEN_LR =~ ^[0-9]+$ ]] || die "--min-length must be a whole number"
-    [[ $MINQ_LR =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--min-quality must be a number"
+    [[ $MINLEN_LR =~ ^(0|[1-9][0-9]*)$ ]] || die "--min-length must be a whole number"
+    [[ $MINQ_LR =~ ^(0|[1-9][0-9]*)([.][0-9]+)?$ ]] || die "--min-quality must be a number"
     command -v minimap2 >/dev/null || die "minimap2 not found in PATH"
 else
     [ -z "$MINLEN_LR$MINQ_LR$MM2_OPTS" ] || die "--min-length, --min-quality and --minimap2-options need --ont or --hifi"
@@ -169,7 +169,7 @@ BT2_VERSION=$( (bowtie2 --version 2>/dev/null || true) | awk 'NR==1{print $NF}')
 RR_VERSION=$(readreplay version | awk '{print $2}')
 
 # adapters and trimming steps (KneadData 0.12 defaults)
-first_read_length() {   # length of the first sequence in a (gzipped) FASTQ
+first_read_length() {   # length of the first sequence in a (gzipped) FASTQ or a folder of them
     local n
     if [ -d "$1" ]; then    # folder: let readreplay find its first FASTQ file (natural order)
         n=$( (readreplay apply -q --names raw -o - - "$1" 2>/dev/null || true) | head -n 2 | tail -n 1 | tr -d '\r\n' | wc -c)
@@ -245,11 +245,15 @@ fi
 
 # ---------------- provenance recorded inside the mask ----------------
 W=$(mktemp -d "$TMPD/readreplay-clean.XXXXXX") || die "cannot create temporary directory in $TMPD"
+# from-sam writes the mask under this name; it gets its final name only after all checks. A run that is
+# interrupted (a step may see the end of its input and finish normally) thus never leaves a wrong mask.
+STAGE=$OUT.part$$
 PIDS=()
 cleanup() {
     local p
     for p in "${PIDS[@]:-}"; do [ -n "$p" ] && killtree "$p"; done
     rm -rf -- "$W"
+    rm -f -- "$STAGE"
 }
 trap cleanup EXIT
 trap 'die "interrupted"' INT TERM
@@ -325,7 +329,6 @@ wait_steps() {
     STEP=() RC=()
     NSTEP=0 NDONE=0
 }
-STAGE=$OUT
 EXT_ARGS=()
 [ "$EXT" -eq 0 ] && EXT_ARGS=(--no-dehosted)
 SGL=()
@@ -387,7 +390,6 @@ fi
 
 wait_steps
 if [ -n "$FAIL" ]; then
-    rm -f -- "$OUT"
     die "failed: $FAIL; logs: $TLOG, $BLOG"
 fi
 if [ -n "$LR" ]; then
@@ -396,23 +398,24 @@ if [ -n "$LR" ]; then
                             || sed -n 's/.*"pairs_raw": \([0-9]*\), "pairs_after_trimming": \([0-9]*\).*/\1 \2/p' "$SJSON")"
     if [ "${#CHOPPER[@]}" -gt 0 ]; then
         read -r C_KEPT C_IN <<< "$(sed -n 's/^Kept \([0-9]*\) reads out of \([0-9]*\) reads.*/\1 \2/p' "$TLOG" | tail -n 1)"
-        [ "${C_IN:-x}" = "$J_RAW" ] || { rm -f -- "$OUT"; die "chopper read ${C_IN:-?} reads, readreplay $J_RAW (see $TLOG)"; }
-        [ "${C_KEPT:-x}" = "$J_SAM" ] || { rm -f -- "$OUT"; die "chopper kept ${C_KEPT:-?} reads, the SAM had $J_SAM (see $TLOG)"; }
+        [ "${C_IN:-x}" = "$J_RAW" ] || die "chopper read ${C_IN:-?} reads, readreplay $J_RAW (see $TLOG)"
+        [ "${C_KEPT:-x}" = "$J_SAM" ] || die "chopper kept ${C_KEPT:-?} reads, the SAM had $J_SAM (see $TLOG)"
     else
-        [ "${J_RAW:-x}" = "${J_SAM:-y}" ] || { rm -f -- "$OUT"; die "no read filter, yet ${J_RAW:-?} raw and ${J_SAM:-?} aligned reads"; }
+        [ "${J_RAW:-x}" = "${J_SAM:-y}" ] || die "no read filter, yet ${J_RAW:-?} raw and ${J_SAM:-?} aligned reads"
     fi
     NMM=$(awk '/\[M::worker_pipeline::/ && / mapped [0-9]+ sequences/ {for (i = 1; i < NF; i++) if ($i == "mapped") s += $(i + 1)} END {print s + 0}' "$BLOG")
     NMM_EXP=$J_SAM; [ "$EXT" -eq 1 ] && NMM_EXP=$J_RAW
-    [ "$NMM" = "$NMM_EXP" ] || { rm -f -- "$OUT"; die "minimap2 aligned $NMM reads, expected $NMM_EXP (see $BLOG)"; }
+    [ "$NMM" = "$NMM_EXP" ] || die "minimap2 aligned $NMM reads, expected $NMM_EXP (see $BLOG)"
     if [ "$EXT" -eq 1 ]; then
-        grep -q '"dehosted": true' "$SJSON" || { rm -f -- "$OUT"; die "the dehosted set was not recorded (see $SJSON)"; }
+        grep -q '"dehosted": true' "$SJSON" || die "the dehosted set was not recorded (see $SJSON)"
     fi
+    mv -f -- "$STAGE" "$OUT" || die "cannot write $OUT"
     if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
     log "done: $(basename -- "$OUT")"
     exit 0
 fi
 TMODE=PE; [ "$SE" -eq 1 ] && TMODE=SE
-grep -q "Trimmomatic$TMODE: Completed successfully" "$TLOG" || { rm -f -- "$OUT"; die "Trimmomatic did not report success (see $TLOG)"; }
+grep -q "Trimmomatic$TMODE: Completed successfully" "$TLOG" || die "Trimmomatic did not report success (see $TLOG)"
 
 # sanity checks: counts reported by Trimmomatic and bowtie2 must match the mask
 if [ "$SE" -eq 1 ]; then
@@ -424,15 +427,16 @@ read -r T_IN T_BOTH <<< "$NIN"
 NB2=$(awk '/reads; of these:/{print $1; exit}' "$BLOG")
 read -r J_RAW J_SAM <<< "$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d["pairs_raw"], d["pairs_after_trimming"])' "$SJSON" 2>/dev/null \
                         || sed -n 's/.*"pairs_raw": \([0-9]*\), "pairs_after_trimming": \([0-9]*\).*/\1 \2/p' "$SJSON")"
-[ "${T_IN:-x}" = "$J_RAW" ] || { rm -f -- "$OUT"; die "Trimmomatic read ${T_IN:-?} pairs, readreplay $J_RAW"; }
-[ "${T_BOTH:-x}" = "$J_SAM" ] || { rm -f -- "$OUT"; die "Trimmomatic kept ${T_BOTH:-?} pairs, the SAM had $J_SAM"; }
+[ "${T_IN:-x}" = "$J_RAW" ] || die "Trimmomatic read ${T_IN:-?} pairs, readreplay $J_RAW"
+[ "${T_BOTH:-x}" = "$J_SAM" ] || die "Trimmomatic kept ${T_BOTH:-?} pairs, the SAM had $J_SAM"
 NM=2; [ "$SE" -eq 1 ] && NM=1
 NB2_EXP=$((NM * J_SAM))
 [ "$EXT" -eq 1 ] && NB2_EXP=$((NM * J_RAW))
-[ "${NB2:-x}" = "$NB2_EXP" ] || { rm -f -- "$OUT"; die "bowtie2 aligned ${NB2:-?} reads, expected $NB2_EXP"; }
+[ "${NB2:-x}" = "$NB2_EXP" ] || die "bowtie2 aligned ${NB2:-?} reads, expected $NB2_EXP"
 if [ "$EXT" -eq 1 ]; then
-    grep -q '"dehosted": true' "$SJSON" || { rm -f -- "$OUT"; die "the dehosted set was not recorded (see $SJSON)"; }
+    grep -q '"dehosted": true' "$SJSON" || die "the dehosted set was not recorded (see $SJSON)"
 fi
 
+mv -f -- "$STAGE" "$OUT" || die "cannot write $OUT"
 if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
 log "done: $(basename -- "$OUT")"

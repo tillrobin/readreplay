@@ -126,6 +126,16 @@ void size_check(const mask_t *M, const char *spec1, const char *spec2) {
     free(v);
 }
 
+/* An output that is one of the raw files would be emptied when opened and deleted when the run then fails. */
+void refuse_raw_as_output(const char *out, const char *spec) {
+    struct stat so, si;
+    if (!out || !spec || !strcmp(out, "-") || stat(out, &so) || !S_ISREG(so.st_mode)) return;
+    char *list = spec_expand(spec, NULL, 0), *save = NULL;
+    for (char *f = strtok_r(list, ";", &save); f; f = strtok_r(NULL, ";", &save))
+        if (!stat(f, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is one of the raw input files", out);
+    free(list);
+}
+
 static void md5_check(const mask_t *M, pairs_t *P) {
     if (!M->rawfiles) die("mask has no record of the raw files; cannot check MD5");
     rawent_t *v;
@@ -239,6 +249,11 @@ static int run(int argc, char **argv, int verify) {
     int want_dh = !all && (verify ? M.sum_dehosted.present : set == SET_DEHOSTED);
     rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
 
+    const char *outs[3] = { o0, o1, o2 };
+    for (int i = 0; i < 3 && !verify; i++) {
+        refuse_raw_as_output(outs[i], spec1);
+        refuse_raw_as_output(outs[i], spec2);
+    }
     writer_t W;
     writer_open(&W, o0, o1, o2, names, !verify);
     pairs_t P;

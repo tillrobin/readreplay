@@ -5,7 +5,7 @@ process READREPLAY_DERIVE {
     publishDir "${params.outdir}/logs", mode: params.publish_dir_mode, pattern: '*.json'
 
     input:
-    tuple val(meta), path(r1, stageAs: 'raw1/*'), path(r2, stageAs: 'raw2/*'), path(c1, stageAs: 'clean1/*'), path(c2, stageAs: 'clean2/*')
+    tuple val(meta), path(r1, stageAs: 'raw1/?/*'), path(r2, stageAs: 'raw2/?/*'), path(c1, stageAs: 'clean1/?/*'), path(c2, stageAs: 'clean2/?/*')
 
     output:
     tuple val(meta), path("${meta.id}.rrm"), emit: mask

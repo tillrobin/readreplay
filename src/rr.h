@@ -203,6 +203,8 @@ void mb_screened(mbuild_t *B, int is_host);
 void rrsum_encode(const rrsum_t *S, uint8_t out[RRSUM_BYTES]);
 /* apply.c: compare raw file count and sizes with the mask record (spec2 NULL for single-end) */
 void size_check(const mask_t *M, const char *spec1, const char *spec2);
+/* apply.c: dies if out is one of the files in spec */
+void refuse_raw_as_output(const char *out, const char *spec);
 
 char *rawfiles_tsv(pairs_t *P, int with_md5);
 char *build_meta(const char *method, int argc, char **argv, const char *user_meta_path);

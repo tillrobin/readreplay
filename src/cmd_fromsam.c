@@ -49,7 +49,11 @@ int sam_next(FILE *f, char **line, size_t *cap, samrec_t *s, uint64_t *lineno) {
         s->seq = fld[9];
         s->qual = fld[10];
         s->len = strlen(s->seq);
-        if (!strcmp(s->qual, "*")) die("SAM line %llu has no base qualities (QUAL '*')", (unsigned long long)*lineno);
+        /* a read without bases: minimap2 writes an empty SEQ and QUAL '*' */
+        if (!s->len && !strcmp(s->qual, "*")) s->qual = s->seq;
+        /* QUAL '*' means "no qualities", except for a single base of quality 9, whose QUAL is also '*'; the
+         * comparison with the raw read decides */
+        if (!strcmp(s->qual, "*") && (s->len != 1 || s->seq[0] == '*')) die("SAM line %llu has no base qualities (QUAL '*')", (unsigned long long)*lineno);
         if (strlen(s->qual) != s->len) die("SAM line %llu: SEQ and QUAL lengths differ", (unsigned long long)*lineno);
         if (s->flag & 0x100)
             die("SAM contains secondary alignments (line %llu); run bowtie2 without -k/-a, minimap2 with --secondary=no",
@@ -95,7 +99,7 @@ int sam_next_pair(FILE *f, char *line[2], size_t cap[2], samrec_t s[2], uint64_t
 }
 
 static long find_exact(const block_t *b, const rec_t *r, const char *seq, const char *qual, size_t len) {
-    if (len > r->sl) return -1;
+    if (len > r->sl || (!len && r->sl)) return -1;      /* SEQ missing for a read that has bases */
     const char *S = b->d + r->s, *Q = b->d + r->q;
     for (size_t o = 0; o + len <= r->sl; o++)
         if (!memcmp(S + o, seq, len) && !memcmp(Q + o, qual, len)) return (long)o;
@@ -152,6 +156,9 @@ int cmd_from_sam(int argc, char **argv) {
     if (emit && !strcmp(emit, "-") && sf_in == stdin) { /* fine: SAM on stdin, reads on stdout */ }
     char *metatxt = build_meta("from-sam", argc, argv, meta);
 
+    const char *outs[4] = { emit, e1, e2, out };
+    for (int i = 0; i < 4; i++)
+        for (int m = 0; m < nm; m++) refuse_raw_as_output(outs[i], argv[optind + m]);
     writer_t W;
     writer_open(&W, emit, e1, e2, names, emit || e1);
     mbuild_t B;
