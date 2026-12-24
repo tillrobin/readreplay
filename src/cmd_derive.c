@@ -242,8 +242,10 @@ int cmd_derive(int argc, char **argv) {
         refuse_input_as_output(out, argv[k]);
         refuse_input_as_output(stats, argv[k]);
     }
-    refuse_input_as_output(out, meta);
-    refuse_input_as_output(stats, meta);
+    refuse_file_as_output(out, meta);
+    refuse_file_as_output(stats, meta);
+    check_output(out, 0);
+    check_output(stats, 0);
     refuse_same_output((const char *[]){ out, stats }, 2);
     check_mask_output(out);
     const int nm = nargs / 2;

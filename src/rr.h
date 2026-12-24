@@ -7,6 +7,7 @@
 #define _GNU_SOURCE
 #endif
 #include <pthread.h>
+#include <sys/types.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -127,7 +128,7 @@ int sam_next(FILE *f, char **line, size_t *cap, samrec_t *s, uint64_t *lineno);
 int sam_next_pair(FILE *f, char *line[2], size_t cap[2], samrec_t s[2], uint64_t *lineno);
 
 /* ---------------- out.c ---------------- */
-typedef struct { FILE *f; char *b; size_t n, cap, unit; int fifo, named_fifo; uint64_t written; const char *path; } out_t;
+typedef struct { FILE *f; char *b; size_t n, cap, unit; int fifo, named_fifo, wfd; uint64_t written; const char *path; } out_t;
 enum { NAMES_KNEADDATA = 0, NAMES_PLAIN = 1, NAMES_CORE = 2,
        NAMES_SCREEN = 3,      /* internal: see below */
        NAMES_RAW = 4 };       /* the raw header line unchanged, comments included (long reads) */   /* internal: name#Q/1, marks untrimmed pairs the trimmer removed (join-trimmed) */
@@ -222,6 +223,10 @@ void size_check(const mask_t *M, const char *spec1, const char *spec2);
  * of n outputs are the same file, or if path exists but is no regular file */
 void refuse_input_as_output(const char *out, const char *spec);
 void refuse_same_output(const char *const *out, int n);
+void refuse_file_as_output(const char *out, const char *file);
+void check_output(const char *out, int dash_is_stdout);
+int json_object_valid(const char *s);
+mode_t rr_umask(void);
 void check_mask_output(const char *path);
 
 char *rawfiles_tsv(pairs_t *P, int with_md5);

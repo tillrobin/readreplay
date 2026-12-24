@@ -32,7 +32,7 @@ process READREPLAY_CLEAN_LONG {
 }
 
 process MINIMAP2_INDEX {
-    // host index for long reads, built once per genome (name, size, time) and preset (map-ont, map-hifi) from --host_fasta
+    // host index for long reads, built once per genome (name and MD5 of its content) and preset (map-ont, map-hifi) from --host_fasta
     tag "${preset}"
     label 'process_medium'
     storeDir params.host_mmi_dir ?: "${params.outdir}/host_index"

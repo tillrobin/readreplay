@@ -407,7 +407,7 @@ three repeats in rotating order; wall-clock / CPU time:
 | ERR2589086 (PRJEB26357) | 2.39 of 3.11 M (77 %) | 257 s / 2150 s | 258 s / 2160 s | 253 s / 2103 s | identical |
 | ERR4330026 (PRJEB39223) | 26.6 of 27.6 M (96 %) | 1030 s / 15226 s | 1035 s / 15347 s | 987 s / 14549 s | identical |
 
-Compared with the stored files, the wall-clock time changed by -4.2 to +1.2 %, no more than the 1.5
+Compared with the stored files, the wall-clock time changed by -4.2 to +0.7 % with replay (pipe: up to +1.2 %), no more than the 1.5
 to 5.9 % between repeats: `apply` streams in parallel and supplies reads faster than MetaPhlAn
 consumes them ([`metaphlan_overhead.tsv`](docs/benchmarks/metaphlan_overhead.tsv)). On shared nodes the same
 comparison varied by up to 20 % between ways and 70 % between repeats, so measure on an idle

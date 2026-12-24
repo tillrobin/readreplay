@@ -153,6 +153,10 @@ fi
 OUTDIR=$(dirname -- "$OUT")
 [ -d "$OUTDIR" ] && [ -w "$OUTDIR" ] || die "output directory $OUTDIR does not exist or is not writable"
 [ -d "$TMPD" ] && [ -w "$TMPD" ] || die "temporary directory $TMPD is not writable"
+if [ -n "$STATS" ]; then
+    [ "$STATS" != - ] || die "--stats needs a file name ('-' is not stdout here)"
+    [ -d "$(dirname -- "$STATS")" ] && [ -w "$(dirname -- "$STATS")" ] || die "folder of --stats $STATS does not exist or is not writable"
+fi
 LOGDIR=${LOGDIR:-$OUTDIR}
 mkdir -p "$LOGDIR" || die "cannot create log directory $LOGDIR"
 BASE=$(basename -- "$OUT"); BASE=${BASE%.rrm}
@@ -166,6 +170,8 @@ fi
 OUTS=()
 for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS" "$TLOG" "$BLOG"; do
     [ -n "$o" ] && [ "$o" != - ] || continue
+    [ ! -d "$o" ] || die "output $o is a folder; give a file"
+    [ ! -L "$o" ] || [ -e "$o" ] || die "output $o is a link to a file that does not exist; give the file itself"
     [ -f "$o" ] || [ ! -e "$o" ] || continue           # pipes, /dev/null
     for f in "${F1[@]}" "${F2[@]}" "$IDX" "$IDX".*bt2 "$IDX".*bt2l "$ADAPTERS"; do
         if [ -d "$f" ]; then
@@ -284,21 +290,30 @@ fi
 
 # ---------------- provenance recorded inside the mask ----------------
 W=$(mktemp -d "$TMPD/readreplay-clean.XXXXXX") || die "cannot create temporary directory in $TMPD"
-# from-sam writes the mask under this name; it gets its final name only after all checks. A run that is
-# interrupted (a step may see the end of its input and finish normally) thus never leaves a wrong mask.
-STAGE=$OUT.part$$
-# The same for the emitted reads, so that a failed run leaves none behind. Stdout, pipes, devices and links are
-# written directly.
-STAGED=()
+# from-sam writes the mask into a new private folder next to its final place; it gets its final name only
+# after all checks. A run that is interrupted (a step may see the end of its input and finish normally) thus
+# never leaves a wrong mask, and no existing file can have the temporary name.
+# The same for the emitted reads and the --stats file, so that a failed run leaves none behind. Stdout, pipes,
+# devices and links are written directly.
+STAGEDIRS=() STAGED=() STAGEDAS=() STAGE=""
+stagedir() {     # sets SD to a new private folder in folder $1 (same file system: renaming is atomic)
+    SD=$(mktemp -d "$1/.readreplay-clean.XXXXXX") || die "cannot create a temporary folder in $1"
+    STAGEDIRS+=("$SD")
+}
 stage_emit() {   # sets E to the name from-sam writes for output $1
     E=$1
     case "$1" in ''|-|/dev/*|/proc/*) return 0 ;; esac
     if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; } || [ ! -w "$(dirname -- "$1")" ]; then return 0; fi
-    E=$1.part$$; STAGED+=("$1")
+    stagedir "$(dirname -- "$1")"
+    E=$SD/reads; STAGED+=("$1"); STAGEDAS+=("$E")
 }
-publish() {      # all checks passed: final names, the mask last
-    local o
-    for o in "${STAGED[@]:-}"; do [ -z "$o" ] || mv -f -- "$o.part$$" "$o" || die "cannot write $o"; done
+publish() {      # all checks passed: final names; the mask last, it is the sign that the run succeeded
+    local i
+    if [ -n "$STATS" ]; then
+        stagedir "$(dirname -- "$STATS")"
+        cp -- "$SJSON" "$SD/stats" && mv -f -- "$SD/stats" "$STATS" || die "cannot write $STATS"
+    fi
+    for i in "${!STAGED[@]}"; do mv -f -- "${STAGEDAS[$i]}" "${STAGED[$i]}" || die "cannot write ${STAGED[$i]}"; done
     mv -f -- "$STAGE" "$OUT" || die "cannot write $OUT"
 }
 PIDS=()
@@ -311,10 +326,12 @@ cleanup() {
         for _ in {1..20}; do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
     done
     rm -rf -- "$W"
-    rm -f -- "$STAGE" "$STAGE".tmp*     # .tmpPID: a mask that from-sam was still writing
-    for p in "${STAGED[@]:-}"; do [ -z "$p" ] || rm -f -- "$p.part$$"; done
+    for p in "${STAGEDIRS[@]:-}"; do    # only folders this run created
+        case "$p" in */.readreplay-clean.??????) rm -rf -- "$p" ;; esac
+    done
 }
 trap cleanup EXIT
+stagedir "$OUTDIR"; STAGE=$SD/mask.rrm
 trap 'die "interrupted"' INT TERM
 
 js() { python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$1" 2>/dev/null || printf '"%s"' "$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')"; }
@@ -468,7 +485,7 @@ if [ -n "$LR" ]; then
         grep -q '"dehosted": true' "$SJSON" || die "the dehosted set was not recorded (see $SJSON)"
     fi
     publish
-    if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
+    [ -n "$STATS" ] || cat "$SJSON" >&2
     log "done: $(basename -- "$OUT")"
     exit 0
 fi
@@ -496,5 +513,5 @@ if [ "$EXT" -eq 1 ]; then
 fi
 
 publish
-if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
+[ -n "$STATS" ] || cat "$SJSON" >&2
 log "done: $(basename -- "$OUT")"

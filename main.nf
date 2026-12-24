@@ -31,6 +31,12 @@ def laneFiles(String s) {
     s ? s.tokenize(';').collect { String x -> file(x, checkIfExists: true) } : []
 }
 
+def contentMd5(f) {
+    def md = java.security.MessageDigest.getInstance('MD5')
+    f.withInputStream { s -> s.eachByte(1 << 20) { buf, n -> md.update(buf, 0, n) } }
+    md.digest().encodeHex().toString()
+}
+
 def helpMessage() {
     log.info """
     readreplay pipeline ${workflow.manifest.version}
@@ -130,8 +136,10 @@ workflow {
             def mmi = channel.fromList(need.findAll { p -> given[p] }.collect { p -> [ p, file(given[p], checkIfExists: true) ] })
             if (build) {
                 def fa = file(params.host_fasta, checkIfExists: true)
-                // the stored index is reused by later runs, so its name says which genome it was built from
-                MINIMAP2_INDEX(channel.fromList(build.collect { p -> [ preset(p), "${fa.baseName}.${fa.size()}.${fa.lastModified().intdiv(1000)}", fa ] }))
+                // the stored index is reused by later runs, so its name says which genome it was built from:
+                // name and MD5 of the content (two files of equal name, size and time are still told apart)
+                def key = "${fa.baseName}.${contentMd5(fa).take(16)}"
+                MINIMAP2_INDEX(channel.fromList(build.collect { p -> [ preset(p), key, fa ] }))
                 mmi = mmi.mix(MINIMAP2_INDEX.out.mmi.map { pre, f -> [ pre == 'map-ont' ? 'ont' : 'hifi', f ] })
             }
             def ls = channel.fromList(long_.collect { s -> [ s[0].platform, s[0], s[1] ] })

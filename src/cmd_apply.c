@@ -131,6 +131,13 @@ static void md5_check(const mask_t *M, pairs_t *P) {
     if (!M->rawfiles) die("mask has no record of the raw files; cannot check MD5");
     rawent_t *v;
     int nv = parse_rawfiles(M->rawfiles, &v), checked = 0;
+    for (int m = 0; m < P->nm; m++) {       /* every recorded file, no more and no fewer (also with --no-size-check) */
+        int expect = 0;
+        for (int j = 0; j < nv; j++) expect += v[j].mate == m + 1;
+        if (expect != P->r[m].nfiles)
+            die("mask records %d raw file(s)%s but %d were given: the MD5 check needs exactly the recorded files", expect,
+                P->nm == 2 ? (m ? " for R2" : " for R1") : "", P->r[m].nfiles);
+    }
     for (int m = 0; m < P->nm; m++) {
         for (int i = 0; i < P->r[m].nfiles; i++) {
             for (int j = 0; j < nv; j++) {
@@ -247,12 +254,13 @@ static int run(int argc, char **argv, int verify) {
     rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
 
     const char *outs[4] = { stats, o0, o1, o2 };
+    for (int i = 0; i < 4; i++) check_output(outs[i], i > 0);
     refuse_same_output(outs, 4);
     if (o1 && !strcmp(o1, "-") && !strcmp(o2, "-")) die("-1 and -2 cannot both be stdout; use -o for interleaved pairs");
     for (int i = 0; i < 4; i++) {
         refuse_input_as_output(outs[i], spec1);
         refuse_input_as_output(outs[i], spec2);
-        if (!all) refuse_input_as_output(outs[i], mpath);
+        if (!all) refuse_file_as_output(outs[i], mpath);
     }
     writer_t W;
     writer_open(&W, o0, o1, o2, names, !verify);

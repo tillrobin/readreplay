@@ -151,38 +151,40 @@ static int fifo_unread(out_t *o) {
     return ioctl(fileno(o->f), FIONREAD, &left) == 0 && left > 0;
 }
 
-static void fifo_close(out_t *o) {
-    /* Nothing written: a consumer that opens the pipe only later must still see its end. So keep a
-     * write end (opened while we still hold the read end: never blocks), give up the read end, and wait
-     * until a reader has the pipe open; that reader sees the end when the write end is closed. Opening
-     * the write end after closing would wait for ever if the consumer has already come and gone. */
-    int wfd = -1;
-    if (o->written == 0 && o->path) wfd = open(o->path, O_WRONLY | O_NONBLOCK);
-    if (fclose(o->f)) die("write error on close: %s", strerror(errno));
-    if (wfd < 0) return;
-    for (;;) {
-        struct pollfd p = { .fd = wfd, .events = POLLOUT };
-        if (poll(&p, 1, 0) < 0 || !(p.revents & POLLERR)) break;     /* POLLERR: no reader yet */
-        usleep(10000);
+/* One step of closing a named pipe; returns 1 when it is closed. o->wfd: -1 = data may still be unread,
+ * otherwise the write end kept while waiting for a reader (only if nothing was written).
+ * Nothing written: a consumer that opens the pipe only later must still see its end. So keep a write end
+ * (opened while we still hold the read end: never blocks), give up the read end, and wait until a reader
+ * has the pipe open; that reader sees the end when the write end is closed. */
+static int fifo_close_step(out_t *o) {
+    if (o->wfd < 0) {
+        if (fifo_unread(o)) return 0;
+        int wfd = -1;
+        if (o->written == 0 && o->path) wfd = open(o->path, O_WRONLY | O_NONBLOCK);
+        if (fclose(o->f)) die("write error on close: %s", strerror(errno));
+        if (wfd < 0) return 1;
+        o->wfd = wfd;
     }
-    close(wfd);
+    struct pollfd p = { .fd = o->wfd, .events = POLLOUT };
+    if (poll(&p, 1, 0) >= 0 && (p.revents & POLLERR)) return 0;      /* POLLERR: no reader yet */
+    close(o->wfd);
+    return 1;
 }
 
 void writer_close(writer_t *W) {
     if (!W->active) return;
     o_flush(&W->o1);
     if (W->split) o_flush(&W->o2);
-    /* Close each pipe as soon as it has been read: a consumer that reads both in step (bowtie2) needs
-     * the end of one before it reads the rest of the other. */
+    /* Close each pipe as soon as it has been read, and wait for both at once: a consumer may need the end
+     * of one before it reads (or even opens) the other, in either order. */
     int p1 = W->o1.named_fifo, p2 = W->split && W->o2.named_fifo;
+    W->o1.wfd = W->o2.wfd = -1;
     while (p1 || p2) {
-        if (p1 && !fifo_unread(&W->o1)) {
-            fifo_close(&W->o1);
+        if (p1 && fifo_close_step(&W->o1)) {
             W->f1 = NULL;
             p1 = 0;
         }
-        if (p2 && !fifo_unread(&W->o2)) {
-            fifo_close(&W->o2);
+        if (p2 && fifo_close_step(&W->o2)) {
             W->f2 = NULL;
             p2 = 0;
         }

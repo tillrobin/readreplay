@@ -35,6 +35,12 @@ void die(const char *fmt, ...) {
     exit(1);
 }
 
+mode_t rr_umask(void) {
+    const mode_t m = umask(0);
+    umask(m);
+    return m;
+}
+
 void note(const char *fmt, ...) {
     va_list a;
     va_start(a, fmt);
@@ -157,6 +163,90 @@ void refuse_input_as_output(const char *out, const char *spec) {
     for (char *f = strtok_r(list, ";", &save); f; f = strtok_r(NULL, ";", &save))
         if (!stat(f, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is one of the input files", out);
     free(list);
+}
+
+/* The same for a single input file whose name is taken as it is (a mask, a --meta file): no ';' list. */
+void refuse_file_as_output(const char *out, const char *file) {
+    struct stat so, si;
+    if (!out || !file || stat(out, &so) || !S_ISREG(so.st_mode)) return;
+    if (!stat(file, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is one of the input files", out);
+}
+
+/* An output path that would not be the file it seems to be: a link to a file that does not exist yet (another
+ * output may be that file), a folder, or '-' where it does not stand for stdout. NULL = not given. */
+void check_output(const char *out, int dash_is_stdout) {
+    struct stat l, s;
+    if (!out) return;
+    if (!strcmp(out, "-")) {
+        if (dash_is_stdout) return;
+        die("'-' is not a file name here; give a file");
+    }
+    const int there = !stat(out, &s);
+    if (!there && !lstat(out, &l) && S_ISLNK(l.st_mode)) die("output %s is a link to a file that does not exist; give the file itself", out);
+    if (there && S_ISDIR(s.st_mode)) die("output %s is a folder; give a file", out);
+}
+
+/* 1 if s is exactly one JSON object (RFC 8259, UTF-8 not checked beyond control characters) */
+static const char *js_ws(const char *p) { while (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r') p++; return p; }
+static const char *js_value(const char *p, int depth);
+static const char *js_string(const char *p) {
+    if (*p != '"') return NULL;
+    for (p++; *p != '"'; p++) {
+        if ((unsigned char)*p < 0x20) return NULL;
+        if (*p == '\\') {
+            p++;
+            if (*p == 'u') {
+                for (int i = 1; i <= 4; i++)
+                    if (!((p[i] >= '0' && p[i] <= '9') || ((p[i] | 32) >= 'a' && (p[i] | 32) <= 'f'))) return NULL;
+                p += 4;
+            } else if (!*p || !strchr("\"\\/bfnrt", *p)) return NULL;
+        }
+    }
+    return p + 1;
+}
+static const char *js_number(const char *p) {
+    if (*p == '-') p++;
+    if (*p == '0') p++;
+    else if (*p >= '1' && *p <= '9') while (*p >= '0' && *p <= '9') p++;
+    else return NULL;
+    if (*p == '.') { p++; if (*p < '0' || *p > '9') return NULL; while (*p >= '0' && *p <= '9') p++; }
+    if (*p == 'e' || *p == 'E') {
+        p++;
+        if (*p == '+' || *p == '-') p++;
+        if (*p < '0' || *p > '9') return NULL;
+        while (*p >= '0' && *p <= '9') p++;
+    }
+    return p;
+}
+static const char *js_value(const char *p, int depth) {
+    if (depth > 64) return NULL;
+    p = js_ws(p);
+    if (*p == '{' || *p == '[') {
+        const char open = *p, close = open == '{' ? '}' : ']';
+        p = js_ws(p + 1);
+        if (*p == close) return p + 1;
+        for (;;) {
+            if (open == '{') {
+                if (!(p = js_string(js_ws(p)))) return NULL;
+                p = js_ws(p);
+                if (*p++ != ':') return NULL;
+            }
+            if (!(p = js_value(p, depth + 1))) return NULL;
+            p = js_ws(p);
+            if (*p == close) return p + 1;
+            if (*p++ != ',') return NULL;
+        }
+    }
+    if (*p == '"') return js_string(p);
+    if (!strncmp(p, "true", 4)) return p + 4;
+    if (!strncmp(p, "false", 5)) return p + 5;
+    if (!strncmp(p, "null", 4)) return p + 4;
+    return js_number(p);
+}
+int json_object_valid(const char *s) {
+    const char *p = js_ws(s);
+    if (*p != '{' || !(p = js_value(p, 0))) return 0;
+    return !*js_ws(p);
 }
 
 /* Two outputs in one file would destroy each other. Outputs that exist and are no regular files (/dev/null,

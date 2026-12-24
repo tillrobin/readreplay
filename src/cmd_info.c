@@ -92,7 +92,13 @@ int cmd_info(int argc, char **argv) {
     fputs(", \"raw_files\": ", f);
     if (M.rawfiles) print_rawfiles(f, M.rawfiles);
     else fputs("null", f);
-    fprintf(f, ", \"meta\": %s}\n", M.meta ? M.meta : "null");
+    if (M.meta && !json_object_valid(M.meta)) {       /* written by other software: keep the report valid JSON */
+        fputs(", \"meta\": null, \"meta_invalid\": ", f);
+        json_str(f, M.meta);
+        fputs("}\n", f);
+    } else {
+        fprintf(f, ", \"meta\": %s}\n", M.meta ? M.meta : "null");
+    }
     mask_free(&M);
     if (fflush(stdout)) die("write error");
     return 0;

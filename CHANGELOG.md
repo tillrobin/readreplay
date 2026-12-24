@@ -92,6 +92,21 @@ are refused by 0.2.x and older.
 
 ### Fixes, tests and documentation
 
+- Inputs are safe in more cases (all also in 0.2.x): two outputs that are one file through a link to
+  a file that does not exist yet are refused (both mates were written into one file, exit 0); the
+  temporary mask is a new file of its own (a raw file named `MASK.tmp<number>` was replaced);
+  `--stats -` and `--stats FOLDER` are refused; a mask whose name contains `;` is no longer overwritten
+  by `apply -o`; `readreplay-bench` writes only into a new or empty folder.
+- `readreplay-clean` stages the mask, emitted reads and `--stats` in private folders and gives the mask
+  its name last: a failing `--stats` no longer leaves a new mask or replaces an earlier one, and the
+  clean-up removes only what the run created. An output that is a link to a missing file is refused.
+- Folders: if the recorded raw files fit the folders given in more than one way (a file of a recorded
+  name was added to another folder), `apply` and `verify` stop instead of taking the first way.
+- `verify --no-size-check` still needs every recorded file for the MD5 check.
+- Two empty named pipes (`-1`, `-2`) end whichever the consumer reads first.
+- `--meta` must hold one JSON object (checked); `info` stays valid JSON for masks of other software.
+- Nextflow: the stored minimap2 index is named after the MD5 of the host FASTA, not its size and time.
+- Tests compare KneadData output with readreplay as whole records, not as sorted lines.
 - `apply`, `from-sam` and the other commands writing into a named pipe: if no read was written (e.g.
   no read survived), the command could hang at the end, in about 1 run of 50, also inside
   `readreplay-clean`. Also in 0.2.x.

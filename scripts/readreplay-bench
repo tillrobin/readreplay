@@ -94,7 +94,11 @@ if [ "$KNEAD" = 1 ]; then
     command -v kneaddata >/dev/null || die "--kneaddata given but kneaddata not found in PATH"
     [ "${#L1[@]}" -eq 1 ] || die "--kneaddata needs one file per mate (no ';' lanes)"
 fi
-if [ -e "$OUT/results.tsv" ]; then die "$OUT already contains a benchmark"; fi
+# a folder of its own: files already there could be inputs, or be mistaken for results
+if [ -e "$OUT" ]; then
+    [ -d "$OUT" ] || die "$OUT exists and is not a folder"
+    [ -z "$(ls -A -- "$OUT")" ] || die "$OUT is not empty; give a new folder"
+fi
 mkdir -p "$OUT/logs" || die "cannot create $OUT"
 OUT=$(cd "$OUT" && pwd)
 command -v pigz >/dev/null && GZ=(pigz -p "$THREADS" -6) || GZ=(gzip -6)

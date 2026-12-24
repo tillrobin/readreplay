@@ -45,6 +45,8 @@ int cmd_join_trimmed(int argc, char **argv) {
         refuse_input_as_output(out, argv[k]);
         refuse_input_as_output(stats, argv[k]);
     }
+    check_output(out, 1);
+    check_output(stats, 0);
     refuse_same_output((const char *[]){ out, stats }, 2);
     writer_t W;
     writer_open(&W, out ? out : "-", NULL, NULL, NAMES_KNEADDATA, 1);

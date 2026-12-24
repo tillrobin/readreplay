@@ -20,6 +20,7 @@ expect_fail() { # description, pattern expected in stderr, command...
     elif grep -qiE "$pat" "$W/last.err"; then ok "$d";
     else bad "$d (unexpected message)"; sed 's/^/      /' "$W/last.err" | tail -3; fi
 }
+recsum() { paste - - - - < "$1" | LC_ALL=C sort | md5sum; }    # whole records (name, bases, qualities) in any order
 same() { if cmp -s "$2" "$3"; then ok "$1"; else bad "$1 ($2 vs $3 differ)"; fi; }
 
 command -v readreplay >/dev/null || { echo "build readreplay first (make)"; exit 1; }
@@ -160,6 +161,47 @@ readreplay apply -q --names raw -o same/out.fq same/m.rrm "same/d1;same/d2"; sam
 expect_fail "folders in another order are refused" "bytes|checksum|differ|record" readreplay verify -q same/m.rrm "same/d2;same/d1"
 expect_fail "one folder for files of two folders is refused" "two raw files named" readreplay verify -q same/m.rrm same/d1
 expect_ok "a list of files may end in ';'" readreplay apply -q -o /dev/null - "plain_R1.fq;" "crlf_R2.fq;"
+# ---------- outputs that are not what they seem, and inputs that must survive (second review) ----------
+mkdir -p rv && ( cd rv
+printf '@a/1\nAC\n+\nIJ\n' > one; printf '@a/2\nGT\n+\nKL\n' > two; printf '@a\nAC\n+\nIJ\n' > raw.fq
+readreplay derive -q -o pair one two one two; readreplay derive -q -o m raw.fq raw.fq
+ln -s same.fq link.fq
+expect_fail "an output that is a link to a missing file is refused (would be the same file as -2)" "link to a file that does not exist" readreplay apply -q -1 link.fq -2 same.fq pair one two
+[ ! -e same.fq ] && ok "nothing was written for the refused pair of outputs" || bad "refused outputs: a file was written"
+ln raw.fq ./-; cp raw.fq raw.keep
+expect_fail "--stats - is refused (no file named '-' is written)" "not a file name" readreplay verify -q --stats - m raw.fq
+same "raw file linked as '-' is unchanged" raw.fq raw.keep; rm -f ./-
+readreplay derive -q -o 'mask;one.rrm' raw.fq raw.fq; cp 'mask;one.rrm' mask.keep
+expect_fail "a mask with ';' in its name is not overwritten by apply -o" "one of the input files" readreplay apply -q -o 'mask;one.rrm' 'mask;one.rrm' raw.fq
+same "that mask is unchanged" 'mask;one.rrm' mask.keep
+mkdir sd; expect_fail "--stats onto a folder is refused" "is a folder" readreplay verify -q --stats sd m raw.fq
+bash -c 'p=t.rrm.tmp$$; cp raw.fq "$p"; echo "$p" > name; exec readreplay derive -q -o t.rrm "$p" raw.fq' && same "a raw file named like the old temporary mask survives derive" "$(cat name)" raw.keep \
+    || bad "derive with a raw file named MASK.tmpPID"
+ls t.rrm.tmp?????? > /dev/null 2>&1 && bad "temporary mask left behind" || ok "no temporary mask left behind"
+: | gzip -n > empty.gz; readreplay derive -q -o two.rrm 'raw.fq;empty.gz' raw.fq
+expect_fail "verify --no-size-check still needs every recorded file" "exactly the recorded files" readreplay verify -q --no-size-check two.rrm raw.fq
+expect_ok "verify with every recorded file" readreplay verify -q two.rrm 'raw.fq;empty.gz'
+printf '{not-json}\n' > bad.json; printf '{"a": [1, -2.5e3, "x\\n", {"b": null}], "c": true}\n' > good.json
+expect_fail "--meta that is no JSON object is refused" "one JSON object" readreplay derive -q -o j.rrm --meta bad.json raw.fq raw.fq
+readreplay derive -q -o j.rrm --meta good.json raw.fq raw.fq && readreplay info j.rrm | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["meta"]["provenance"]["c"] is True' \
+    && ok "--meta JSON object is kept and info stays valid JSON" || bad "--meta JSON object"
+# a file added to one folder must not silently stand for another folder's file
+mkdir A B; printf '@a\nAC\n+\nIJ\n' > A/a.fq; printf '@b\nGT\n+\nKL\n' > B/b.fq; printf '@c\nTT\n+\nII\n' > B/c.fq
+cat A/a.fq B/b.fq B/c.fq > all; readreplay derive -q -o ab.rrm 'A;B' all
+: > A/zzz.fq; expect_ok "an unrelated file added to a folder does not matter" readreplay verify -q ab.rrm 'A;B'
+sed 's/@b/@x/' B/b.fq > A/b.fq
+expect_fail "a recorded name added to an earlier folder: refused, not guessed" "more than one way" readreplay apply -q -o /dev/null ab.rrm 'A;B'
+expect_ok "the files themselves still work" readreplay verify -q ab.rrm 'A/a.fq;B/b.fq;B/c.fq'
+# two empty named pipes, read in either order
+: > e1; : > e2; mkfifo p1 p2; hang=0
+for order in 'p1 p2' 'p2 p1'; do
+    # shellcheck disable=SC2086
+    timeout 10 cat $order > /dev/null & rd=$!
+    timeout 5 readreplay apply -q -1 p1 -2 p2 - e1 e2 || hang=$((hang + 1)); wait $rd
+done
+[ "$hang" -eq 0 ] && ok "two empty named pipes end, whichever is read first" || bad "two empty named pipes: $hang of 2 orders hung"
+) > rv.log 2>&1; grep -E '^(PASS|FAIL|      )' rv.log
+PASS=$((PASS + $(grep -c '^PASS' rv.log 2>/dev/null || echo 0))); FAIL=$((FAIL + $(grep -c '^FAIL' rv.log 2>/dev/null || echo 0)))
 same "mixed input formats give identical stream" all.fq all2.fq
 
 # ---------- derive: order of the cleaned reads, trims, duplicates, bad input (no external tools needed) ----------
@@ -343,7 +385,7 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
         if kneaddata --input1 kin_1.fq --input2 kin_2.fq --reference-db host --output kd --output-prefix kd \
              --threads 2 --bypass-trf ${tdir:+--trimmomatic "$tdir"} > kd.log 2>&1; then
             for m in 1 2; do
-                [ "$(sort "kd/kd_paired_$m.fastq" | md5sum)" = "$(sort "e$m.fq" | md5sum)" ] \
+                [ "$(recsum "kd/kd_paired_$m.fastq")" = "$(recsum "e$m.fq")" ] \
                     && ok "KneadData 0.12 paired_$m == readreplay (sorted md5)" || bad "KneadData paired_$m differs"
             done
         else
@@ -357,7 +399,7 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
             if kneaddata --input1 kraw_1.fq --input2 kraw_2.fq --reference-db host --output kdr --output-prefix kdr \
                  --threads 2 --bypass-trf ${tdir:+--trimmomatic "$tdir"} > kdr.log 2>&1; then
                 for m in 1 2; do
-                    [ -s "kdr/kdr_paired_$m.fastq" ] && [ "$(sort "kdr/kdr_paired_$m.fastq" | md5sum)" = "$(sort "e$m.fq" | md5sum)" ] \
+                    [ -s "kdr/kdr_paired_$m.fastq" ] && [ "$(recsum "kdr/kdr_paired_$m.fastq")" = "$(recsum "e$m.fq")" ] \
                         && ok "KneadData $kv on raw Casava headers: paired_$m == readreplay, names included" \
                         || bad "KneadData $kv on raw Casava headers: paired_$m differs"
                 done
@@ -414,7 +456,7 @@ PYEOF
             o=kdse_${inp%.fq}
             if kneaddata --unpaired "$inp" --reference-db host --output "$o" --output-prefix "$o" \
                  --threads 2 --bypass-trf ${tdir:+--trimmomatic "$tdir"} > "$o.log" 2>&1; then
-                [ "$(sort "$o/$o.fastq" | md5sum)" = "$(sort se_e.fq | md5sum)" ] \
+                [ "$(recsum "$o/$o.fastq")" = "$(recsum se_e.fq)" ] \
                     && ok "KneadData $kv single-end ($inp) == readreplay -U, names included (sorted md5)" \
                     || bad "KneadData $kv single-end ($inp) differs"
             else
@@ -502,6 +544,8 @@ PYEOF
             && ok "...leaves no mask and no emitted reads, and an earlier file as it was" || bad "failed run left: $(ls bt.rrm* bt_*)"
     fi
     ln -sf lk_target.fq lk.fq
+    expect_fail "--emit to a link whose file does not exist is refused" "link to a file that does not exist" readreplay-clean -1 "$R1" -2 "$R2" -x host -o lk.rrm -t 2 --emit lk.fq
+    : > lk_target.fq
     readreplay-clean -1 "$R1" -2 "$R2" -x host -o lk.rrm -t 2 --emit lk.fq 2> /dev/null
     [ -L lk.fq ] && [ -s lk_target.fq ] && ok "--emit to a link writes the file it points to" || bad "--emit replaced a link"
     MSG="two outputs are the same file"
@@ -517,6 +561,11 @@ PYEOF
     expect_fail "--chopper without --ont/--hifi is refused" "need --ont or --hifi" readreplay-clean -U "${L1[0]:-$R1}" -x host -o co.rrm --chopper chopper
     readreplay-clean -1 "$R1" -2 "$R2" -x host -o so.rrm -t 2 --emit - 2> /dev/null > so.fq
     same "--emit - (stdout) == interleaved apply" so.fq inter.fq
+    mkdir -p statdir; cp so.rrm so.keep 2> /dev/null || true
+    expect_fail "readreplay-clean --stats onto a folder is refused" "is a folder" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats statdir
+    expect_fail "readreplay-clean --stats in a missing folder fails before the run" "does not exist" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats nodir/s.json
+    [ ! -e st.rrm ] && ok "no mask after a refused --stats" || bad "mask written although --stats was refused"
+    ls -d .readreplay-clean.* > /dev/null 2>&1 && bad "staging folder left behind" || ok "no staging folder left behind"
     expect_fail "an option without its value gives a clear message" "needs a value" readreplay-clean -1 "$R1" -2
     expect_fail "bowtie2 options that break the contract are refused" "must not" \
         readreplay-clean -1 "$R1" -2 "$R2" -x host -o y.rrm --bowtie2-options "--very-sensitive-local -k 5"
@@ -598,8 +647,8 @@ cp mf/a/$(ls mf/a | head -n 1) mf/b/zz_later.fastq.gz
 expect_ok "several folders: a file added later is ignored" readreplay verify -q mf.rrm "mf/b;mf/a;mf/c"
 MFA=$(ls -v mf/a | sed 's|^|mf/a/|' | paste -sd ';')
 expect_ok "folders and files mixed: verify" readreplay verify -q mf.rrm "mf/b;$MFA;mf/c"
-expect_fail "several folders in another order are refused" "does not contain the next raw file" readreplay verify -q mf.rrm "mf/a;mf/b;mf/c"
-expect_fail "several folders: a folder too few is reported" "is not in the folders and files given" readreplay verify -q mf.rrm "mf/b;mf/a"
+expect_fail "several folders in another order are refused" "do not hold the raw files" readreplay verify -q mf.rrm "mf/a;mf/b;mf/c"
+expect_fail "several folders: a folder too few is reported" "do not hold the raw files" readreplay verify -q mf.rrm "mf/b;mf/a"
 expect_fail "a folder without FASTQ files is refused" "no FASTQ files" readreplay derive -q -o x.rrm lr/empty lr/clean.fq
 
 # ---------- long reads: first run (readreplay-clean --ont / --hifi: chopper, minimap2 as Hostile) ----------
@@ -811,7 +860,7 @@ expect_fail "derive: a mask onto its --meta file is refused" "one of the input f
 same "...and the --meta file is untouched" col/meta.json col/meta.keep
 mkfifo col/pipe
 expect_fail "derive: a mask instead of a pipe or device is refused" "not a regular file" readreplay derive -q -o col/pipe star.fq star.fq
-expect_fail "derive: a folder as mask is refused" "not a regular file" readreplay derive -q -o col star.fq star.fq
+expect_fail "derive: a folder as mask is refused" "is a folder" readreplay derive -q -o col star.fq star.fq
 [ -p col/pipe ] && ok "...and the pipe is still one" || bad "the pipe was replaced"
 mkdir -p col/raw; cp star.fq col/raw/a.fastq
 expect_fail "apply: a new FASTQ file in the input folder is refused (it would be read as input)" "in the input folder" readreplay apply -q -o col/raw/new.fastq - col/raw

@@ -488,6 +488,39 @@ static void list_put(buf_t *o, const char *dir, const char *name) {
     buf_put(o, name, strlen(name));
 }
 
+static int in_dir(const char *dir, const char *name) {
+    size_t pl = strlen(dir) + strlen(name) + 2;
+    char *p = xmalloc(pl);
+    snprintf(p, pl, "%s/%s", dir, name);
+    const int there = !access(p, F_OK);
+    free(p);
+    return there;
+}
+/* Counts (up to 2) the ways to give entries e.. the recorded names i..: a file takes one name, a folder one
+ * or more different names that are in it. The first way found is kept in best. */
+static void assign_ways(char **ent, int ne, int e, char *const *names, int nn, int i, int *take, int *best, int *found) {
+    if (*found > 1) return;
+    if (e == ne) {
+        if (i != nn) return;
+        if (!(*found)++) memcpy(best, take, (size_t)ne * sizeof *take);
+        return;
+    }
+    if (!is_dir(ent[e])) {
+        if (i >= nn) return;
+        take[e] = 1;
+        assign_ways(ent, ne, e + 1, names, nn, i + 1, take, best, found);
+        return;
+    }
+    for (int k = 1; i + k <= nn - (ne - e - 1); k++) {
+        const char *nm = names[i + k - 1];
+        int twice = 0;
+        for (int j = i; j < i + k - 1; j++) twice |= !strcmp(nm, names[j]);
+        if (twice || !in_dir(ent[e], nm)) break;
+        take[e] = k;
+        assign_ways(ent, ne, e + 1, names, nn, i + k, take, best, found);
+    }
+}
+
 /* A ';' list of files in which each folder is replaced by the FASTQ files in it (.fastq, .fq, with or
  * without .gz; not subfolders) in natural order, so run_2 comes before run_10. With names (the raw
  * files a mask records for this mate, in order), folders stand for exactly those files: files added
@@ -511,38 +544,31 @@ char *spec_expand(const char *spec, char *const *names, int nnames) {
                     die("the mask records two raw files named %s (from different folders); give those folders, in the same order, or the files", names[i]);
         }
         if (nent != 1) {
-            /* several folders (or folders and files): go through the entries in the order given; a file
-             * stands for the next recorded file, a folder for the recorded files that follow and are in it */
-            int i = 0, left = nent;                               /* left: entries after the current one */
+            /* several folders (or folders and files), in the order given: a file stands for the next recorded
+             * file, a folder for the recorded files that follow and are in it. The mask does not record where
+             * one folder ended, so this must be possible in exactly one way. */
+            char **ent = xmalloc((size_t)nent * sizeof *ent);
+            int *take = xmalloc((size_t)nent * sizeof *take), *best = xmalloc((size_t)nent * sizeof *best), ne = 0, found = 0;
             s = xstrdup(spec);
             save = NULL;
-            for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save)) {
-                if (!*f) continue;
-                left--;
-                if (!is_dir(f)) {
+            for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save))
+                if (*f) ent[ne++] = f;
+            assign_ways(ent, ne, 0, names, nnames, 0, take, best, &found);
+            if (!found) die("the folders and files given do not hold the raw files the mask records, in its order (%d file(s), first %s)", nnames, names[0]);
+            if (found > 1) die("the raw files the mask records fit the folders given in more than one way (a file was added?); give the files instead of the folders");
+            for (int e = 0, i = 0; e < ne; e++) {
+                if (!is_dir(ent[e])) {
                     if (o.n) buf_byte(&o, ';');
-                    buf_put(&o, f, strlen(f));
+                    buf_put(&o, ent[e], strlen(ent[e]));
                     i++;
-                    continue;
+                } else {
+                    for (int k = 0; k < best[e]; k++) list_put(&o, ent[e], names[i++]);
                 }
-                const int i0 = i;
-                for (; i < nnames - left; i++) {                  /* every later entry needs a file as well */
-                    int twice = 0;                                /* the same name again: the next folder's file */
-                    for (int j = i0; j < i; j++) twice |= !strcmp(names[i], names[j]);
-                    if (twice) break;
-                    size_t pl = strlen(f) + strlen(names[i]) + 2;
-                    char *p = xmalloc(pl);
-                    snprintf(p, pl, "%s/%s", f, names[i]);
-                    const int there = !access(p, F_OK);
-                    free(p);
-                    if (!there) break;
-                    list_put(&o, f, names[i]);
-                }
-                if (i == i0 && i < nnames) die("folder %s does not contain the next raw file the mask records (%s)", f, names[i]);
-                if (i == i0) die("folder %s: no recorded raw file is left for it", f);
             }
             free(s);
-            if (i < nnames) die("raw file %s recorded in the mask is not in the folders and files given", names[i]);
+            free(ent);
+            free(take);
+            free(best);
             buf_byte(&o, 0);
             return (char *)o.d;
         }

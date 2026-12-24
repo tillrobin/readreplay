@@ -172,7 +172,9 @@ int cmd_from_sam(int argc, char **argv) {
     const char *outs[5] = { out, stats, emit, e1, e2 };
     for (int i = 0; i < 5; i++) {
         for (int k = optind; k < argc; k++) refuse_input_as_output(outs[i], argv[k]);
-        refuse_input_as_output(outs[i], meta);
+        refuse_file_as_output(outs[i], meta);
+        if (strcmp(samp, "-")) refuse_file_as_output(outs[i], samp);
+        check_output(outs[i], i >= 2);
     }
     refuse_same_output(outs, 5);
     if (e1 && !strcmp(e1, "-") && !strcmp(e2, "-")) die("-1 and -2 cannot both be stdout; use --emit for interleaved pairs");
