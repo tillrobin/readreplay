@@ -5,12 +5,17 @@ PREFIX  ?= /usr/local
 
 # Optional libraries, each given as the directory it is installed in (with include/ and lib/) and
 # linked statically. Run 'make clean' when changing them ('make static' does).
-#   ISAL=DIR  decompress the reads with Intel ISA-L, the fastest choice; masks do not change
+#   ISAL=DIR  decompress the reads with Intel ISA-L, the fastest choice; masks do not change.
+#             If DIR/lib holds only the shared library (as in conda), that one is linked.
 #   ZLIB=DIR  another zlib, e.g. zlib-ng built with -DZLIB_COMPAT=ON; masks stay readable by every
 #             version, but their compressed bytes may differ from those written with zlib
 ifdef ISAL
 override CFLAGS += -DRR_ISAL -I$(ISAL)/include
+ifeq ($(notdir $(firstword $(wildcard $(ISAL)/lib/libisal.a $(ISAL)/lib/libisal.so))),libisal.so)
+override LDLIBS += -L$(ISAL)/lib -lisal -Wl,-rpath,$(abspath $(ISAL))/lib
+else
 override LDLIBS += -L$(ISAL)/lib -l:libisal.a
+endif
 endif
 ifdef ZLIB
 override CFLAGS += -I$(ZLIB)/include
