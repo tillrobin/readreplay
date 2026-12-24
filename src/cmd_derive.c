@@ -214,7 +214,10 @@ int cmd_derive(int argc, char **argv) {
         "  CLEAN1/CLEAN2, CLEAN: cleaned reads in any order; reads may be trimmed at either end, not split.\n"
         "  Each input: a file, files joined by ';', or a folder (its FASTQ files in natural order,\n"
         "  run_2 before run_10). Long reads (e.g. Nanopore, PacBio) work as single-end reads.\n"
-        "  --name-style kneaddata: raw headers contained spaces that KneadData turned into '.'";
+        "  --name-style kneaddata: raw headers contained spaces that KneadData turned into '.'\n"
+        "  --meta JSON: a file with a JSON object to record in the mask (e.g. how the reads were cleaned)\n"
+        "  --no-md5: do not record the MD5 of the raw files\n"
+        "  --stats FILE: write the JSON summary to FILE (default: stderr); -q: no summary on stderr";
     const char *out = NULL, *meta = NULL, *stats = NULL;
     int style = STYLE_TOKEN, want_md5 = 1, quiet = 0, c;
     while ((c = getopt_long(argc, argv, "o:qh", lo, NULL)) != -1) {

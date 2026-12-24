@@ -171,7 +171,9 @@ static int run(int argc, char **argv, int verify) {
     const char *usage = verify
         ? "usage: readreplay verify [--no-size-check] [--stats FILE] [-q] MASK R1 R2   (single-end: MASK READS)\n"
           "  checks the clean set and, if recorded, the dehosted set in one pass, and the MD5 of the raw files.\n"
-          "  R1, R2, READS: a file, files joined by ';', or folders: the files the mask records, in that order"
+          "  R1, R2, READS: a file, files joined by ';', or folders: the files the mask records, in that order\n"
+          "  --no-size-check   do not compare the raw file sizes with the mask first (checksums still are)\n"
+          "  --stats FILE      write the JSON summary to FILE (default: stderr); -q: no summary on stderr"
         : "usage: readreplay apply [-o OUT | -1 OUT1 -2 OUT2] [--reads clean|dehosted] [--no-trim]\n"
           "                        [--names kneaddata|plain|core|raw] [--md5] [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
           "       readreplay apply [-o OUT] [options] MASK READS   (single-end mask; MASK '-' passes reads unchanged)\n"
@@ -181,6 +183,10 @@ static int run(int argc, char **argv, int verify) {
           "  --no-trim         the clean pairs at full length (without the pairs the trimmer removed)\n"
           "  --names           read names: kneaddata name#0/1 (default), plain name/1, core name,\n"
           "                    raw = the raw header line unchanged, comments included (e.g. ONT runid=...)\n"
+          "  -o, -1, -2        output files or named pipes (default: stdout, pairs interleaved)\n"
+          "  --md5             also check the MD5 of the raw files (slower; 'verify' always does)\n"
+          "  --no-size-check   do not compare the raw file sizes with the mask first (checksums still are)\n"
+          "  --stats FILE      write the JSON summary to FILE (default: stderr); -q: no summary on stderr\n"
           "  R1, R2, READS     a file, files joined by ';', or folders: the files the mask records, in that order\n"
           "  MASK '-' passes all pairs or reads unchanged (renaming/interleaving only).";
     while ((c = getopt_long(argc, argv, verify ? "qh" : "o:1:2:qh", lo, NULL)) != -1) {

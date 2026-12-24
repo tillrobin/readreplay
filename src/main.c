@@ -12,14 +12,15 @@ static const char *HELP =
     "commands:\n"
     "  apply         write the cleaned reads (or, with --reads dehosted, the untrimmed non-host reads) from mask and raw reads\n"
     "  verify        check that raw reads and mask reproduce the recorded output (and MD5 of raw files)\n"
-    "  from-sam      make a mask from the host-alignment SAM of trimmed reads (first run, streaming)\n"
+    "  from-sam      make a mask from the host-alignment SAM of trimmed reads (used by readreplay-clean)\n"
     "  derive        make a mask from raw reads and existing cleaned reads (e.g. KneadData or Hostile output)\n"
-    "  join-trimmed  write trimmed reads and, untrimmed, the reads the trimmer removed as one stream (for from-sam)\n"
-    "  selftest      check the built-in CRC-32 (hardware accelerated where possible) against zlib\n"
+    "  join-trimmed  write trimmed reads and, untrimmed, the reads the trimmer removed as one stream (used by readreplay-clean)\n"
+    "  selftest      check the built-in CRC-32 against zlib; shows the decompression library in use\n"
     "  info          show what a mask contains (JSON)\n"
     "  version       print the version\n"
     "\n"
-    "Run 'readreplay <command> --help' for the options of a command.\n";
+    "Run 'readreplay <command> --help' for the options of a command.\n"
+    "To clean raw reads and make their mask in one go, use readreplay-clean (readreplay-clean --help).\n";
 
 int main(int argc, char **argv) {
     signal(SIGPIPE, SIG_DFL);
