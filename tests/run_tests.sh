@@ -486,5 +486,23 @@ else
     skip "minimap2/chopper/samtools not installed: readreplay-clean --ont/--hifi"
 fi
 
+# ---------- masks with false counts (checksums intact) must be refused, not read out of bounds ----------
+python3 - <<'PYEOF'
+import struct, zlib
+def mask(path, n_raw, n_kept, secs):
+    table = data = b""
+    for i, raw in secs:
+        z = zlib.compress(raw)
+        table += struct.pack("<IIQQ", i, zlib.crc32(z), len(raw), len(z)); data += z
+    h = b"\x89RRM\r\n\x1a\n" + struct.pack("<II4Q6I", 1, len(secs), n_raw, n_kept, 0, 0, 0, 0, 0, 0, 0, 0) + table
+    open(path, "wb").write(h + struct.pack("<I", zlib.crc32(h)) + data)
+mask("cnt_kept.rrm", 2**42, 2**42, [(2, b"\1" * 4096), (1, b"\0")])     # trims for far more pairs than the section holds
+mask("cnt_raw.rrm", 2**64 - 1, 0, [(1, b"")])                            # (pairs + 7) / 8 wraps to 0
+mask("cnt_wrap.rrm", 2**62, 2**62, [(2, b"\1" * 4096), (1, b"\0")])     # pairs * 4 wraps to 0
+PYEOF
+expect_fail "mask: more kept pairs than trim values is refused" "too short" readreplay info cnt_kept.rrm
+expect_fail "mask: implausible number of raw pairs is refused (length wraps)" "implausible number" readreplay info cnt_raw.rrm
+expect_fail "mask: implausible number of raw pairs is refused (allocation wraps)" "implausible number" readreplay info cnt_wrap.rrm
+
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

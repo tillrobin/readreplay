@@ -38,6 +38,7 @@ static inline void enc_trim(buf_t *b, uint32_t v) {
 }
 
 static uint32_t *dec_trims(const uint8_t *s, size_t sl, uint64_t n, const char *what) {
+    if (n > sl) die("mask section %s is too short", what);   /* at least one byte per value; bounds the allocation */
     uint32_t *t = xmalloc((size_t)(n ? n : 1) * sizeof(uint32_t));
     size_t p = 0;
     for (uint64_t i = 0; i < n; i++) {
@@ -355,6 +356,7 @@ void mask_read(const char *path, mask_t *M) {
     M->dqual[0] = get_u32(d + 52);
     M->dseq[1] = get_u32(d + 56);
     M->dqual[1] = get_u32(d + 60);
+    if (M->n_raw > (uint64_t)1 << 43) die("%s: implausible number of raw pairs", path);   /* keep section <= 2^40 bytes */
     if (M->n_kept > M->n_raw) die("%s: more kept than raw pairs", path);
 
     size_t pos = hl + 4;
