@@ -1,5 +1,5 @@
 /* Threaded FASTQ reader: one thread per mate decompresses (gzip, multi-member/BGZF, or plain),
- * computes the MD5 of the file bytes as read, and parses complete records into blocks. */
+ * and parses complete records into blocks; if wanted, another computes the MD5 of the file bytes. */
 #include "rr.h"
 
 #include <dirent.h>
@@ -9,10 +9,17 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifdef RR_ISAL
+#include <isa-l/igzip_lib.h>     /* optional, faster decompression: make ISAL=DIR */
+#else
 #include <zlib.h>
+#endif
 
-#define BLOCK_CAP (1u << 20)     /* new decompressed bytes per block */
-#define IN_CAP (1u << 20)        /* compressed read size */
+#define BLOCK_CAP ((size_t)RR_BLOCK_KB << 10)   /* new decompressed bytes per block (rr.h) */
+#define IN_CAP (1u << 20)                       /* compressed read size */
+
+_Static_assert(RR_BLOCK_KB >= 1 && RR_BLOCK_KB <= 1024 * 1024, "RR_BLOCK_KB out of range");
+_Static_assert(RR_QN >= 2 && RR_QN <= 65536, "RR_QN out of range");
 
 /* ---------------- queues ---------------- */
 static void q_init(queue_t *q) {
@@ -40,39 +47,92 @@ static block_t *q_get(queue_t *q) {
     return b;
 }
 
-/* newest entry first: for the pool of free blocks, so the block used last is used again */
-static block_t *q_get_newest(queue_t *q) {
-    pthread_mutex_lock(&q->mu);
-    while (q->cnt == 0) pthread_cond_wait(&q->ne, &q->mu);
-    block_t *b = q->slot[(q->head + q->cnt - 1) % RR_QN];
-    q->cnt--;
-    pthread_cond_signal(&q->nf);
-    pthread_mutex_unlock(&q->mu);
-    return b;
+/* ---------------- MD5 of the file bytes ---------------- */
+/* Runs in a thread of its own, so that the reader, which sets the pace, only decompresses. The bytes
+ * stay in the reader's input buffer: md5x_wait() must be called before that buffer is changed. */
+typedef struct {
+    pthread_t th;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;        /* only ever one side waits: the thread for data, or the reader for idle */
+    const uint8_t *p;         /* bytes being hashed; NULL = idle */
+    size_t n;
+    int stop;
+    md5_t md5;
+} md5x_t;
+
+static void *md5x_main(void *arg) {
+    md5x_t *x = arg;
+    pthread_mutex_lock(&x->mu);
+    for (;;) {
+        while (!x->p && !x->stop) pthread_cond_wait(&x->cv, &x->mu);
+        if (!x->p) break;
+        pthread_mutex_unlock(&x->mu);
+        md5_update(&x->md5, x->p, x->n);
+        pthread_mutex_lock(&x->mu);
+        x->p = NULL;
+        pthread_cond_signal(&x->cv);
+    }
+    pthread_mutex_unlock(&x->mu);
+    return NULL;
+}
+static void md5x_start(md5x_t *x) {
+    memset(x, 0, sizeof *x);
+    md5_init(&x->md5);
+    pthread_mutex_init(&x->mu, 0);
+    pthread_cond_init(&x->cv, 0);
+    if (pthread_create(&x->th, NULL, md5x_main, x)) die("cannot start MD5 thread");
+}
+static void md5x_wait(md5x_t *x) {
+    pthread_mutex_lock(&x->mu);
+    while (x->p) pthread_cond_wait(&x->cv, &x->mu);
+    pthread_mutex_unlock(&x->mu);
+}
+static void md5x_put(md5x_t *x, const uint8_t *p, size_t n) {     /* after md5x_wait */
+    pthread_mutex_lock(&x->mu);
+    x->p = p;
+    x->n = n;
+    pthread_cond_signal(&x->cv);
+    pthread_mutex_unlock(&x->mu);
+}
+static void md5x_finish(md5x_t *x, char hex[33]) {
+    md5x_wait(x);
+    pthread_mutex_lock(&x->mu);
+    x->stop = 1;
+    pthread_cond_signal(&x->cv);
+    pthread_mutex_unlock(&x->mu);
+    pthread_join(x->th, NULL);
+    pthread_mutex_destroy(&x->mu);
+    pthread_cond_destroy(&x->cv);
+    md5_hex(&x->md5, hex);
 }
 
 /* ---------------- byte source with decompression ---------------- */
 typedef struct {
     int fd;
     srcfile_t *sf;
-    md5_t md5;
+    md5x_t md5;
     int want_md5;
     uint8_t *in;
     size_t in_len, in_pos;
     int eof_in;
     int mode;                 /* 0 undecided, 1 plain, 2 gzip */
     int done;
+    uint32_t gz_crc, gz_len;  /* CRC-32 and length of the member so far */
+#ifdef RR_ISAL
+    struct inflate_state *z;
+    int idle;                 /* calls in a row without progress */
+#else
     z_stream z;
     int z_init;
-    /* gzip CRC-32 and length are checked here instead of inside zlib (same check, faster CRC) */
-    int own_check;
-    uint32_t gz_crc, gz_len;
+    int own_check;            /* CRC-32 and length are checked here instead of inside zlib (same check, faster CRC) */
     uint8_t tail[8];          /* the last 8 compressed bytes consumed: at the end of a member, its trailer */
+#endif
 } src_t;
 
 /* make at least k unread bytes available if the file has them; returns available count */
 static size_t need(src_t *s, size_t k) {
     while (s->in_len - s->in_pos < k && !s->eof_in) {
+        if (s->want_md5) md5x_wait(&s->md5);
         if (s->in_pos) {
             memmove(s->in, s->in + s->in_pos, s->in_len - s->in_pos);
             s->in_len -= s->in_pos;
@@ -82,12 +142,154 @@ static size_t need(src_t *s, size_t k) {
         do r = read(s->fd, s->in + s->in_len, IN_CAP - s->in_len); while (r < 0 && errno == EINTR);
         if (r < 0) die("read error in %s: %s", s->sf->path, strerror(errno));
         if (r == 0) { s->eof_in = 1; break; }
-        if (s->want_md5) md5_update(&s->md5, s->in + s->in_len, (size_t)r);
+        if (s->want_md5) md5x_put(&s->md5, s->in + s->in_len, (size_t)r);
         s->sf->size += (uint64_t)r;
         s->in_len += (size_t)r;
     }
     return s->in_len - s->in_pos;
 }
+
+static inline uint32_t le32(const uint8_t *t) {
+    return (uint32_t)t[0] | (uint32_t)t[1] << 8 | (uint32_t)t[2] << 16 | (uint32_t)t[3] << 24;
+}
+static void check_crc(const src_t *s, const uint8_t *t) {
+    if (le32(t) != s->gz_crc) die("corrupt gzip data in %s (incorrect data check)", s->sf->path);
+}
+static void check_len(const src_t *s, const uint8_t *t) {
+    if (le32(t) != s->gz_len) die("corrupt gzip data in %s (incorrect length check)", s->sf->path);
+}
+
+/* Two implementations of the same three functions:
+ *   gz_start  at the start of a gzip member (the two magic bytes are there)
+ *   gz_more   decompresses up to room bytes to 'to', sets *made; returns 1 at the end of the member, CRC-32
+ *             and length checked; dies if the data are damaged or end too early
+ *   gz_free */
+#ifdef RR_ISAL
+/* ISA-L only decodes the deflate data; the gzip header and trailer are read here, with zlib's checks,
+ * their order and their messages. */
+static uint8_t gz_byte(src_t *s) {
+    if (!need(s, 1)) die("truncated gzip stream in %s", s->sf->path);
+    return s->in[s->in_pos++];
+}
+static uint8_t gz_hbyte(src_t *s, uint32_t *hcrc) {
+    const uint8_t c = gz_byte(s);
+    *hcrc = rr_crc32(*hcrc, &c, 1);
+    return c;
+}
+static void gz_start(src_t *s) {
+    uint32_t hc = 0;
+    gz_hbyte(s, &hc);
+    gz_hbyte(s, &hc);
+    const int method = gz_hbyte(s, &hc), flags = gz_hbyte(s, &hc);
+    if (method != 8) die("corrupt gzip data in %s (unknown compression method)", s->sf->path);
+    if (flags & 0xe0) die("corrupt gzip data in %s (unknown header flags set)", s->sf->path);
+    for (int i = 0; i < 6; i++) gz_hbyte(s, &hc);                  /* time, extra flags, system */
+    if (flags & 4) {                                              /* extra field */
+        unsigned n = gz_hbyte(s, &hc);
+        n |= (unsigned)gz_hbyte(s, &hc) << 8;
+        while (n--) gz_hbyte(s, &hc);
+    }
+    if (flags & 8) while (gz_hbyte(s, &hc)) { }                    /* file name */
+    if (flags & 16) while (gz_hbyte(s, &hc)) { }                   /* comment */
+    if (flags & 2) {                                              /* CRC of the header */
+        unsigned v = gz_byte(s);
+        v |= (unsigned)gz_byte(s) << 8;
+        if (v != (hc & 0xffff)) die("corrupt gzip data in %s (header crc mismatch)", s->sf->path);
+    }
+    if (!s->z) s->z = xmalloc(sizeof *s->z);
+    isal_inflate_init(s->z);
+    s->z->crc_flag = ISAL_DEFLATE;
+    s->gz_crc = s->gz_len = 0;
+    s->idle = 0;
+}
+static int gz_more(src_t *s, uint8_t *to, size_t room, size_t *made) {
+    struct inflate_state *z = s->z;
+    const size_t avail = need(s, 1);          /* may be 0: ISA-L can still hold data it has not delivered */
+    if (room > (1u << 30)) room = 1u << 30;
+    z->next_in = s->in + s->in_pos;
+    z->avail_in = (uint32_t)avail;
+    z->next_out = to;
+    z->avail_out = (uint32_t)room;
+    const int r = isal_inflate(z);
+    *made = room - z->avail_out;
+    const size_t used = avail - z->avail_in;
+    s->in_pos += used;
+    if (r < 0 || r == ISAL_NEED_DICT) die("corrupt gzip data in %s (invalid deflate data)", s->sf->path);
+    s->gz_crc = rr_crc32(s->gz_crc, to, *made);
+    s->gz_len += (uint32_t)*made;
+    if (z->block_state != ISAL_BLOCK_FINISH) {
+        s->idle = *made || used ? 0 : s->idle + 1;
+        if (s->idle > 8) {
+            if (avail) die("internal: no progress in decompressing %s", s->sf->path);
+            die("truncated gzip stream in %s", s->sf->path);
+        }
+        return 0;
+    }
+    /* the trailer: first the whole bytes that ISA-L has read ahead, then from the input */
+    if (z->tmp_in_size || z->read_in_length < 0 || z->read_in_length > 64) die("internal: decompressor state at the end of a member");
+    uint8_t t[8];
+    int n = z->read_in_length / 8;
+    const uint64_t v = n ? z->read_in >> (z->read_in_length % 8) : 0;
+    for (int i = 0; i < n; i++) t[i] = (uint8_t)(v >> (8 * i));
+    while (n < 4) t[n++] = gz_byte(s);
+    check_crc(s, t);
+    while (n < 8) t[n++] = gz_byte(s);
+    check_len(s, t + 4);
+    return 1;
+}
+static void gz_free(src_t *s) { free(s->z); }
+const char *rr_inflate_impl(void) { return "ISA-L"; }
+#else
+/* zlib leaves CRC-32 and length to us, except where the header has a CRC of its own (flag FHCRC, very
+ * rare), which only zlib checks, or where zlib is too old for inflateValidate */
+static void gz_start(src_t *s) {
+    if (s->z_init) inflateReset(&s->z);
+    else if (inflateInit2(&s->z, 15 + 16) != Z_OK) die("zlib initialisation failed");
+    s->z_init = 1;
+    s->own_check = 0;
+    s->gz_crc = s->gz_len = 0;
+#if defined(ZLIB_VERNUM) && ZLIB_VERNUM >= 0x1290
+    const int fhcrc = need(s, 4) >= 4 && (s->in[s->in_pos + 3] & 2);
+    if (inflateValidate(&s->z, fhcrc) != Z_OK) die("zlib initialisation failed");
+    s->own_check = !fhcrc;
+#endif
+}
+static int gz_more(src_t *s, uint8_t *to, size_t room, size_t *made) {
+    const size_t avail = need(s, 1);
+    if (!avail) die("truncated gzip stream in %s", s->sf->path);
+    const uint8_t *in = s->in + s->in_pos;
+    if (room > (1u << 30)) room = 1u << 30;
+    s->z.next_in = (Bytef *)in;
+    s->z.avail_in = (uInt)avail;
+    s->z.next_out = to;
+    s->z.avail_out = (uInt)room;
+    const int r = inflate(&s->z, Z_NO_FLUSH);
+    *made = room - s->z.avail_out;
+    const size_t used = avail - s->z.avail_in;
+    s->in_pos += used;
+    if (s->own_check) {
+        s->gz_crc = rr_crc32(s->gz_crc, to, *made);
+        s->gz_len += (uint32_t)*made;
+        if (used >= 8) memcpy(s->tail, in + used - 8, 8);
+        else if (used) {
+            memmove(s->tail, s->tail + used, 8 - used);
+            memcpy(s->tail + 8 - used, in, used);
+        }
+    }
+    if (r == Z_STREAM_END) {
+        if (s->own_check) {
+            check_crc(s, s->tail);
+            check_len(s, s->tail + 4);
+        }
+        return 1;
+    }
+    if (r != Z_OK && r != Z_BUF_ERROR)        /* Z_BUF_ERROR: needs more input, or the file is truncated */
+        die("corrupt gzip data in %s (%s)", s->sf->path, s->z.msg ? s->z.msg : "zlib error");
+    return 0;
+}
+static void gz_free(src_t *s) { if (s->z_init) inflateEnd(&s->z); }
+const char *rr_inflate_impl(void) { return "zlib"; }
+#endif
 
 static void src_open(src_t *s, srcfile_t *sf, int want_md5) {
     memset(s, 0, sizeof *s);
@@ -96,15 +298,11 @@ static void src_open(src_t *s, srcfile_t *sf, int want_md5) {
     s->fd = open(sf->path, O_RDONLY);
     if (s->fd < 0) die("cannot open %s: %s", sf->path, strerror(errno));
     s->in = xmalloc(IN_CAP);
-    if (want_md5) md5_init(&s->md5);
+    if (want_md5) md5x_start(&s->md5);
     size_t a = need(s, 2);
     if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) {
         s->mode = 2;
-        if (inflateInit2(&s->z, 15 + 16) != Z_OK) die("zlib initialisation failed");
-        s->z_init = 1;
-#if defined(ZLIB_VERNUM) && ZLIB_VERNUM >= 0x1290
-        s->own_check = inflateValidate(&s->z, 0) == Z_OK;      /* else zlib keeps checking itself */
-#endif
+        gz_start(s);
     } else {
         s->mode = 1;
     }
@@ -131,48 +329,14 @@ static size_t src_read(src_t *s, char *dst, size_t cap) {
     }
     size_t out = 0;
     while (out < cap && !s->done) {
-        if (s->in_len == s->in_pos && need(s, 1) == 0) die("truncated gzip stream in %s", s->sf->path);
-        s->z.next_in = s->in + s->in_pos;
-        s->z.avail_in = (uInt)(s->in_len - s->in_pos);
-        s->z.next_out = (Bytef *)dst + out;
-        s->z.avail_out = (uInt)(cap - out);
-        const uint8_t *in0 = s->in + s->in_pos;
-        int r = inflate(&s->z, Z_NO_FLUSH);
-        const size_t made = (cap - s->z.avail_out) - out, used = (s->in_len - s->z.avail_in) - s->in_pos;
-        if (s->own_check) {
-            if (made) {
-                s->gz_crc = rr_crc32(s->gz_crc, dst + out, made);
-                s->gz_len += (uint32_t)made;
-            }
-            if (used >= 8) memcpy(s->tail, in0 + used - 8, 8);
-            else if (used) {
-                memmove(s->tail, s->tail + used, 8 - used);
-                memcpy(s->tail + 8 - used, in0, used);
-            }
-        }
+        size_t made;
+        const int end = gz_more(s, (uint8_t *)dst + out, cap - out, &made);
         out += made;
-        s->in_pos += used;
-        if (r == Z_STREAM_END) {
-            if (s->own_check) {
-                const uint8_t *t = s->tail;
-                const uint32_t crc = (uint32_t)t[0] | (uint32_t)t[1] << 8 | (uint32_t)t[2] << 16 | (uint32_t)t[3] << 24;
-                const uint32_t len = (uint32_t)t[4] | (uint32_t)t[5] << 8 | (uint32_t)t[6] << 16 | (uint32_t)t[7] << 24;
-                if (crc != s->gz_crc) die("corrupt gzip data in %s (incorrect data check)", s->sf->path);
-                if (len != s->gz_len) die("corrupt gzip data in %s (incorrect length check)", s->sf->path);
-                s->gz_crc = 0;
-                s->gz_len = 0;
-            }
-            size_t a = need(s, 2);
-            if (a == 0) { s->done = 1; break; }
-            if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) {
-                inflateReset(&s->z);
-                continue;
-            }
-            if (all_zero_rest(s)) { s->done = 1; break; }
-            die("unexpected data after gzip stream in %s", s->sf->path);
-        }
-        if (r == Z_BUF_ERROR) continue;   /* needs more input; loop refills or reports truncation */
-        if (r != Z_OK) die("corrupt gzip data in %s (%s)", s->sf->path, s->z.msg ? s->z.msg : "zlib error");
+        if (!end) continue;
+        const size_t a = need(s, 2);
+        if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) gz_start(s);   /* next member */
+        else if (all_zero_rest(s)) s->done = 1;                   /* end of the file, or padding */
+        else die("unexpected data after gzip stream in %s", s->sf->path);
     }
     return out;
 }
@@ -182,8 +346,8 @@ static void src_close(src_t *s) {
         /* drain so the MD5 and size cover the whole file even if trailing bytes were not needed */
         while (need(s, IN_CAP)) s->in_pos = s->in_len;
     }
-    if (s->z_init) inflateEnd(&s->z);
-    if (s->want_md5) md5_hex(&s->md5, s->sf->md5);
+    gz_free(s);
+    if (s->want_md5) md5x_finish(&s->md5, s->sf->md5);
     else s->sf->md5[0] = 0;
     close(s->fd);
     free(s->in);
@@ -206,7 +370,8 @@ static size_t parse(block_t *b, const char *where) {
         size_t ps = p0 + l1 + 1;
         if (ps >= b->len || (l2 = line_at(b->d, ps, b->len)) < 0) return p0;
         size_t pp = ps + l2 + 1;
-        if (pp >= b->len || (l3 = line_at(b->d, pp, b->len)) < 0) return p0;
+        if (pp + 1 < b->len && b->d[pp + 1] == '\n' && b->d[pp] != '\n') l3 = 1;     /* a bare '+' */
+        else if (pp >= b->len || (l3 = line_at(b->d, pp, b->len)) < 0) return p0;
         size_t pq = pp + l3 + 1;
         if (pq >= b->len || (l4 = line_at(b->d, pq, b->len)) < 0) return p0;
         if (b->d[p0] != '@' || b->d[pp] != '+') die("invalid FASTQ record in %s", where);
@@ -219,12 +384,15 @@ static size_t parse(block_t *b, const char *where) {
             b->rcap = b->rcap ? 2 * b->rcap : 4096;
             b->r = xrealloc(b->r, (size_t)b->rcap * sizeof(rec_t));
         }
-        size_t h = p0 + 1, te = h;
-        while (te < h + (size_t)hl && b->d[te] != ' ' && b->d[te] != '\t') te++;
+        const size_t h = p0 + 1;
+        size_t tl = hl > 0 ? (size_t)hl : 0;                     /* first token: up to a blank or tab */
+        const char *e = memchr(b->d + h, ' ', tl);
+        if (e) tl = (size_t)(e - (b->d + h));
+        if ((e = memchr(b->d + h, '\t', tl))) tl = (size_t)(e - (b->d + h));
         rec_t *r = &b->r[b->n++];
         r->h = (uint32_t)h;
         r->hl = (uint32_t)hl;
-        r->tl = (uint32_t)(te - h);
+        r->tl = (uint32_t)tl;
         r->s = (uint32_t)ps;
         r->sl = (uint32_t)sl;
         r->q = (uint32_t)pq;
@@ -241,12 +409,13 @@ static void *reader_main(void *arg) {
         src_open(&S, &R->files[fi], R->want_md5);
         const char *fname = R->files[fi].path;
         for (;;) {
-            block_t *b = q_get_newest(&R->empty);
+            block_t *b = q_get(&R->empty);
             b->len = 0;
             size_t target = ncarry + BLOCK_CAP;
             if (b->cap < target + 1) {
-                b->cap = target + 1;
-                b->d = xrealloc(b->d, b->cap);
+                b->cap = target + target / 16 + 1;     /* some room for a longer carry next time */
+                free(b->d);                            /* the old content is not needed */
+                b->d = xmalloc(b->cap);
             }
             if (b->cap > (size_t)UINT32_MAX) die("FASTQ record too large in %s", fname);
             if (ncarry) {

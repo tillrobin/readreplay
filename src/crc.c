@@ -211,6 +211,7 @@ int cmd_selftest(int argc, char **argv) {
         n_checked++;
     }
     free(buf);
-    printf("selftest ok: crc32 variant %s, %lu buffers equal to zlib %s\n", rr_crc32_impl(), n_checked, zlibVersion());
+    printf("selftest ok: crc32 variant %s, %lu buffers equal to zlib %s; reads decompressed by %s\n", rr_crc32_impl(),
+           n_checked, zlibVersion(), rr_inflate_impl());
     return 0;
 }

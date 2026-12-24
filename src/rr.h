@@ -65,11 +65,17 @@ static inline void ks_prefetch(const keyset_t *t, key128_t k) {
 typedef struct { uint32_t h, hl, tl, s, sl, q; } rec_t;
 typedef struct block { char *d; size_t len, cap; rec_t *r; int n, rcap; } block_t;
 
-/* Blocks of about 1 MB, at most RR_QN of them read ahead per input (the same 48 MB as before with
- * 6 blocks of 8 MB, which producers writing R1 and R2 in turns may rely on). Free blocks are reused
- * last-in first-out, so a reader that is not ahead of its consumer stays within a few blocks that
- * remain in the CPU cache, and memory is only touched as far as the read-ahead really goes. */
+/* Blocks of about RR_BLOCK_KB of decompressed data, RR_QN of them per input. Their product is how far
+ * an input is read ahead (48 MB, as in all versions); producers that write R1 and R2 in turns through
+ * named pipes may rely on it, so change the two together. Free blocks are reused first-in first-out on
+ * purpose: the block released last is still in the cache of the consumer's core, and decompressing into
+ * it makes the reader wait for each cache line (measured: 10 to 30 % more wall time on a server CPU). */
+#ifndef RR_BLOCK_KB
+#define RR_BLOCK_KB 1024
+#endif
+#ifndef RR_QN
 #define RR_QN 48
+#endif
 typedef struct {
     block_t *slot[RR_QN]; int head, cnt;
     pthread_mutex_t mu; pthread_cond_t nf, ne;
@@ -108,6 +114,7 @@ void pairs_close(pairs_t *P);
 
 /* name core: first token without a trailing #0/1, #0/2, /1 or /2 */
 size_t name_core_len(const char *h, size_t tl);
+const char *rr_inflate_impl(void);           /* library that decompresses the reads: "zlib" or "ISA-L" */
 int single_open_check(const char *spec);    /* 1 if spec names regular files only */
 
 /* ---------------- SAM records (cmd_fromsam.c) ---------------- */
