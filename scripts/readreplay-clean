@@ -5,7 +5,7 @@
 # Optionally the cleaned pairs are emitted at the same time (e.g. straight into a profiler).
 set -euo pipefail
 
-VERSION=0.2.0
+VERSION=0.2.1
 PROG=readreplay-clean
 
 usage() {
@@ -92,6 +92,11 @@ IFS=';' read -r -a F2 <<< "$R2"
 [ "${#F1[@]}" -eq "${#F2[@]}" ] || die "R1 and R2 list different numbers of files"
 for f in "${F1[@]}" "${F2[@]}"; do [ -r "$f" ] && [ -s "$f" ] || die "cannot read input file (or empty): $f"; done
 [ "$R1" != "$R2" ] || die "R1 and R2 are the same"
+# an output that is one of the raw files (also through a link) would destroy it
+for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS"; do
+    [ -n "$o" ] && [ -f "$o" ] || continue
+    for f in "${F1[@]}" "${F2[@]}"; do [ ! "$o" -ef "$f" ] || die "output $o is one of the input files"; done
+done
 ls "$IDX".1.bt2 >/dev/null 2>&1 || ls "$IDX".1.bt2l >/dev/null 2>&1 || die "no bowtie2 index at $IDX (expected $IDX.1.bt2 or .1.bt2l)"
 OUTDIR=$(dirname -- "$OUT")
 [ -d "$OUTDIR" ] && [ -w "$OUTDIR" ] || die "output directory $OUTDIR does not exist or is not writable"

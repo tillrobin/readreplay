@@ -1,5 +1,5 @@
 # readreplay with bowtie2 and Trimmomatic (KneadData-compatible cleaning)
-# Build from the repository root:  docker build -f containers/Dockerfile -t readreplay:0.2.0 .
+# Build from the repository root:  docker build -f containers/Dockerfile -t readreplay:0.2.1 .
 
 # 1. static readreplay binary (runs in any Linux container, no runtime libraries needed)
 FROM debian:bookworm-slim AS build

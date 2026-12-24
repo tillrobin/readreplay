@@ -34,6 +34,10 @@ int cmd_join_trimmed(int argc, char **argv) {
     const char *raw1 = argv[optind], *raw2 = argv[optind + 1], *t1 = argv[optind + 2], *t2 = argv[optind + 3];
     if (!strcmp(raw1, raw2) || !strcmp(t1, t2)) die("R1 and R2 are the same file");
 
+    for (int k = optind; k < argc; k++) {
+        refuse_input_as_output(out, argv[k]);
+        refuse_input_as_output(stats, argv[k]);
+    }
     writer_t W;
     writer_open(&W, out ? out : "-", NULL, NULL, NAMES_KNEADDATA, 1);
     pairs_t R, T;

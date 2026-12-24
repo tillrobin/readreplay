@@ -142,6 +142,9 @@ int cmd_from_sam(int argc, char **argv) {
     if (emit && !strcmp(emit, "-") && sf_in == stdin) { /* fine: SAM on stdin, reads on stdout */ }
     char *metatxt = build_meta("from-sam", argc, argv, meta);
 
+    const char *outs[5] = { out, stats, emit, e1, e2 };
+    for (int i = 0; i < 5; i++)
+        for (int k = optind; k < argc; k++) refuse_input_as_output(outs[i], argv[k]);
     writer_t W;
     writer_open(&W, emit, e1, e2, names, emit || e1);
     mbuild_t B;

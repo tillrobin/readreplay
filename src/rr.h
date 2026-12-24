@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RR_VERSION "0.2.0"
+#define RR_VERSION "0.2.1"
 #define RR_FORMAT_VERSION 1u
 
 /* ---------------- util.c ---------------- */
@@ -191,6 +191,8 @@ void rrsum_encode(const rrsum_t *S, uint8_t out[RRSUM_BYTES]);
 void size_check(const mask_t *M, const char *spec1, const char *spec2);
 
 char *rawfiles_tsv(pairs_t *P, int with_md5);
+/* util.c: dies if out is one of the files in spec (joined by ';') */
+void refuse_input_as_output(const char *out, const char *spec);
 char *build_meta(const char *method, int argc, char **argv, const char *user_meta_path);
 
 /* digest update shared by builder and apply */

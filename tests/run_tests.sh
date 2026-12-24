@@ -270,5 +270,43 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
 else
     skip "bowtie2/Trimmomatic not available: pipeline tests"
 fi
+# ---------- masks with false counts (checksums intact) must be refused, not read out of bounds ----------
+python3 - <<'PYEOF'
+import struct, zlib
+def mask(path, n_raw, n_kept, secs):
+    table = data = b""
+    for i, raw in secs:
+        z = zlib.compress(raw)
+        table += struct.pack("<IIQQ", i, zlib.crc32(z), len(raw), len(z)); data += z
+    h = b"\x89RRM\r\n\x1a\n" + struct.pack("<II4Q6I", 1, len(secs), n_raw, n_kept, 0, 0, 0, 0, 0, 0, 0, 0) + table
+    open(path, "wb").write(h + struct.pack("<I", zlib.crc32(h)) + data)
+mask("cnt_kept.rrm", 2**42, 2**42, [(2, b"\1" * 4096), (1, b"\0")])     # trims for far more pairs than the section holds
+mask("cnt_raw.rrm", 2**64 - 1, 0, [(1, b"")])                            # (pairs + 7) / 8 wraps to 0
+mask("cnt_wrap.rrm", 2**62, 2**62, [(2, b"\1" * 4096), (1, b"\0")])     # pairs * 4 wraps to 0
+PYEOF
+expect_fail "mask: more kept pairs than trim values is refused" "too short" readreplay info cnt_kept.rrm
+expect_fail "mask: implausible number of raw pairs is refused (length wraps)" "implausible number" readreplay info cnt_raw.rrm
+expect_fail "mask: implausible number of raw pairs is refused (allocation wraps)" "implausible number" readreplay info cnt_wrap.rrm
+
+# ---------- an output that is one of the input files must be refused before it is opened ----------
+mkdir -p own; cp sample_L001_R1.fastq.gz own/r1.gz; cp sample_L001_R2.fastq.gz own/r2.gz; ln -sf r1.gz own/link.gz
+readreplay apply -q -1 own/c1.fq -2 own/c2.fq - own/r1.gz own/r2.gz
+readreplay derive -q -o own/s.rrm own/r1.gz own/r2.gz own/c1.fq own/c2.fq; cp own/s.rrm own/keep.rrm
+MSG="is one of the input files"
+expect_fail "apply -o onto a raw file is refused" "$MSG" readreplay apply -q -o own/r1.gz own/s.rrm own/r1.gz own/r2.gz
+expect_fail "apply -2 onto a raw file through a link is refused" "$MSG" readreplay apply -q -1 own/x.fq -2 own/link.gz own/s.rrm own/r1.gz own/r2.gz
+expect_fail "apply -o onto the second file of a list is refused" "$MSG" readreplay apply -q -o own/r1.gz - "sample_L002_R1.fastq.gz;own/r1.gz" "sample_L002_R2.fastq.gz;own/r2.gz"
+expect_fail "apply -o onto the mask is refused" "$MSG" readreplay apply -q -o own/s.rrm own/s.rrm own/r1.gz own/r2.gz
+expect_fail "derive -o onto a raw file is refused" "$MSG" readreplay derive -q -o own/r2.gz own/r1.gz own/r2.gz own/c1.fq own/c2.fq
+expect_fail "from-sam -o onto a raw file is refused" "$MSG" readreplay from-sam -q -o own/r1.gz own/r1.gz own/r2.gz /dev/null
+expect_fail "from-sam --emit onto a raw file is refused" "$MSG" readreplay from-sam -q -o own/x.rrm --emit own/r1.gz own/r1.gz own/r2.gz /dev/null
+if [ -e host.1.bt2 ]; then
+    expect_fail "readreplay-clean -o onto a raw file is refused" "$MSG" readreplay-clean -1 own/r1.gz -2 own/r2.gz -x host -o own/r1.gz
+    expect_fail "readreplay-clean --emit onto a raw file is refused" "$MSG" readreplay-clean -1 own/r1.gz -2 own/r2.gz -x host -o own/x.rrm --emit own/link.gz
+fi
+same "...and raw R1 is untouched" own/r1.gz sample_L001_R1.fastq.gz
+same "...and raw R2 is untouched" own/r2.gz sample_L001_R2.fastq.gz
+same "...and the mask is untouched" own/s.rrm own/keep.rrm
+
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

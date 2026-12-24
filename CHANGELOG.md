@@ -1,7 +1,12 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-24)
 
+- **Fixed, data loss: an output that is one of the input files is refused before it is opened**, also
+  through a link. Before, `apply -o`/`-1`/`-2` onto a raw file, `derive -o` and `readreplay-clean
+  -o`/`--emit` onto a raw file, and `apply -o` onto the mask emptied, replaced or deleted that input
+  file. All versions up to 0.2.0 are affected; runs with separate output files are not.
+- Fixed: a crafted mask with false counts could read or write outside memory; it is refused.
 - `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
   set, refusal of a changed raw file); runs in CI and is part of the release archive.
 - README: gravlax and Cerberus under related work.
