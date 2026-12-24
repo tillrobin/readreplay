@@ -70,6 +70,32 @@ for g in gz_multi gz_header; do
     readreplay apply -q --names raw -o $g.fq - $g.fq.gz 2> /dev/null && cmp -s $g.fq gz_ref.fq \
         && ok "gzip input: ${g#gz_} (members, padding, header fields) reads the same" || bad "gzip input: ${g#gz_}"
 done
+# members that end exactly where the reader fills its blocks (1 MB of input and of output); j = bytes of the
+# last member's trailer in the first block of input
+python3 - <<'PYEOF' || bad "test data: gzip members at block limits"
+import struct, zlib
+def member(data, pad=0):                                          # pad: size of an extra header field
+    co = zlib.compressobj(9, zlib.DEFLATED, -15); body = co.compress(data) + co.flush()
+    h = bytes([0x1f, 0x8b, 8, 4 if pad else 0, 0, 0, 0, 0, 0, 3]) + (struct.pack("<H", pad - 2) + bytes(pad - 2) if pad else b"")
+    return h + body, struct.pack("<II", zlib.crc32(data), len(data))
+M = 1 << 20
+def rec(i, n, x=b""): return b"@e%d%s\n" % (i, x) + b"A" * n + b"\n+\n" + b"I" * n + b"\n"
+a, i = b"", 0
+while len(a) < M - 1000: a += rec(i, 150); i += 1
+last = next(r for n in range(200, 700) for r in (rec(i, n), rec(i, n, b"x")) if len(a) + len(r) == M + 100)
+tail = b"".join(rec(k, 100) for k in range(i + 1, i + 200))
+open("gz_edge.fq", "wb").write(a + last + tail)
+front = b"".join(b"".join(member(a[k * len(a) // 20:(k + 1) * len(a) // 20], 50000)) for k in range(20))
+for j in range(9):
+    f = front
+    while M - j - len(f) > 60000: f += b"".join(member(b"", 30000))
+    f += member(last, M - j - len(f) - len(member(last)[0]))[0]
+    assert len(f) == M - j
+    open(f"gz_edge{j}.fq.gz", "wb").write(f + member(last)[1] + b"".join(member(tail)))
+PYEOF
+edge=ok
+for j in 0 1 2 3 4 5 6 7 8; do readreplay apply -q --names raw - gz_edge$j.fq.gz 2>> edge.err | cmp -s - gz_edge.fq || edge="$edge $j"; done
+[ "$edge" = ok ] && ok "gzip input: members that end at the reader's block limits" || { bad "gzip input: members at block limits ($edge)"; head -3 edge.err; }
 expect_fail "gzip input: wrong CRC-32 in the trailer is detected" "incorrect data check" readreplay apply -q -o /dev/null - gz_badcrc.fq.gz
 expect_fail "gzip input: wrong length in the trailer is detected" "incorrect length check" readreplay apply -q -o /dev/null - gz_badlen.fq.gz
 expect_fail "gzip input: wrong CRC-32 of a member in the middle is detected" "incorrect data check" readreplay apply -q -o /dev/null - gz_multi_badcrc.fq.gz

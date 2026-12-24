@@ -17,6 +17,12 @@
 
 #define BLOCK_CAP ((size_t)RR_BLOCK_KB << 10)   /* new decompressed bytes per block (rr.h) */
 #define IN_CAP (1u << 20)                       /* compressed read size */
+#ifdef RR_ISAL
+#define IN_KEEP 8u  /* consumed bytes kept in front of the unread ones: from version 2.32.1 on, ISA-L hands back what
+                     * it has read ahead at the end of a member (up to 8 bytes, perhaps of the previous block) */
+#else
+#define IN_KEEP 0u
+#endif
 
 _Static_assert(RR_BLOCK_KB >= 1 && RR_BLOCK_KB <= 1024 * 1024, "RR_BLOCK_KB out of range");
 _Static_assert(RR_QN >= 2 && RR_QN <= 65536, "RR_QN out of range");
@@ -133,13 +139,14 @@ typedef struct {
 static size_t need(src_t *s, size_t k) {
     while (s->in_len - s->in_pos < k && !s->eof_in) {
         if (s->want_md5) md5x_wait(&s->md5);
-        if (s->in_pos) {
-            memmove(s->in, s->in + s->in_pos, s->in_len - s->in_pos);
-            s->in_len -= s->in_pos;
-            s->in_pos = 0;
+        if (s->in_pos > IN_KEEP) {
+            const size_t gone = s->in_pos - IN_KEEP;
+            memmove(s->in, s->in + gone, s->in_len - gone);
+            s->in_len -= gone;
+            s->in_pos = IN_KEEP;
         }
         ssize_t r;
-        do r = read(s->fd, s->in + s->in_len, IN_CAP - s->in_len); while (r < 0 && errno == EINTR);
+        do r = read(s->fd, s->in + s->in_len, IN_CAP - (s->in_len - s->in_pos)); while (r < 0 && errno == EINTR);
         if (r < 0) die("read error in %s: %s", s->sf->path, strerror(errno));
         if (r == 0) { s->eof_in = 1; break; }
         if (s->want_md5) md5x_put(&s->md5, s->in + s->in_len, (size_t)r);
@@ -212,20 +219,21 @@ static int gz_more(src_t *s, uint8_t *to, size_t room, size_t *made) {
     z->avail_out = (uint32_t)room;
     const int r = isal_inflate(z);
     *made = room - z->avail_out;
-    const size_t used = avail - z->avail_in;
-    s->in_pos += used;
+    if (z->avail_in > s->in_pos + avail) die("internal: decompressor position in %s", s->sf->path);
+    const int moved = z->avail_in != avail;
+    s->in_pos += avail - z->avail_in;         /* backwards if ISA-L hands back bytes of an earlier call */
     if (r < 0 || r == ISAL_NEED_DICT) die("corrupt gzip data in %s (invalid deflate data)", s->sf->path);
     s->gz_crc = rr_crc32(s->gz_crc, to, *made);
     s->gz_len += (uint32_t)*made;
     if (z->block_state != ISAL_BLOCK_FINISH) {
-        s->idle = *made || used ? 0 : s->idle + 1;
+        s->idle = *made || moved ? 0 : s->idle + 1;
         if (s->idle > 8) {
             if (avail) die("internal: no progress in decompressing %s", s->sf->path);
             die("truncated gzip stream in %s", s->sf->path);
         }
         return 0;
     }
-    /* the trailer: first the whole bytes that ISA-L has read ahead, then from the input */
+    /* the trailer: first the whole bytes that ISA-L has read ahead (none from 2.32.1 on), then from the input */
     if (z->tmp_in_size || z->read_in_length < 0 || z->read_in_length > 64) die("internal: decompressor state at the end of a member");
     uint8_t t[8];
     int n = z->read_in_length / 8;
@@ -297,7 +305,7 @@ static void src_open(src_t *s, srcfile_t *sf, int want_md5) {
     s->want_md5 = want_md5;
     s->fd = open(sf->path, O_RDONLY);
     if (s->fd < 0) die("cannot open %s: %s", sf->path, strerror(errno));
-    s->in = xmalloc(IN_CAP);
+    s->in = xmalloc(IN_CAP + IN_KEEP);
     if (want_md5) md5x_start(&s->md5);
     size_t a = need(s, 2);
     if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) {
