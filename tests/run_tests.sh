@@ -185,6 +185,23 @@ printf '{not-json}\n' > bad.json; printf '{"a": [1, -2.5e3, "x\\n", {"b": null}]
 expect_fail "--meta that is no JSON object is refused" "one JSON object" readreplay derive -q -o j.rrm --meta bad.json raw.fq raw.fq
 readreplay derive -q -o j.rrm --meta good.json raw.fq raw.fq && readreplay info j.rrm | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["meta"]["provenance"]["c"] is True' \
     && ok "--meta JSON object is kept and info stays valid JSON" || bad "--meta JSON object"
+# raw files with the same bases but other read boundaries, names or untrimmed bases
+printf '@a\nAC\n+\nIJ\n@b\nGT\n+\nKL\n' > b_raw; printf '@a\nA\n+\nI\n@b\nCGT\n+\nJKL\n' > b_other
+readreplay derive -q -o b.rrm b_raw b_raw
+expect_fail "same bases in reads of other lengths are refused" "raw reads differ" readreplay apply -q -o b_out b.rrm b_other
+[ ! -e b_out ] && ok "...and the output is removed" || bad "output of a refused replay left"
+expect_fail "...also for the dehosted set" "dehosted|raw reads differ" readreplay apply -q --reads dehosted -o /dev/null b.rrm b_other
+sed 's/@a/@z/' b_raw > b_ren
+expect_fail "another read name is refused" "raw reads differ" readreplay apply -q -o /dev/null b.rrm b_ren
+printf '@r\nACGT\n+\nIIII\n' > nt_orig; printf '@r\nCG\n+\nII\n' > nt_cut; sed 's/ACGT/TCGA/' nt_orig > nt_changed
+readreplay derive -q -o nt.rrm nt_orig nt_cut
+expect_fail "--no-trim: changed bases outside the kept part are refused" "raw reads differ" readreplay apply -q --no-trim -o /dev/null nt.rrm nt_changed
+printf '@a x\nAC\n+\nIJ\n@b y\nGT\n+\nKL\n' > b_com; readreplay derive -q -o bc.rrm b_com b_com
+printf '@a u\nAC\n+\nIJ\n@b v\nGT\n+\nKL\n' > b_com2
+expect_ok "another text after the read name does not matter for the usual names" readreplay apply -q -o /dev/null bc.rrm b_com2
+expect_fail "...but is refused with --names raw, which writes it" "header lines" readreplay apply -q --names raw -o /dev/null bc.rrm b_com2
+expect_fail "...and by verify" "header lines|MD5" readreplay verify -q bc.rrm b_com2
+readreplay info b.rrm | grep -q '"raw_read_checksum": true' && ok "info reports the checksum of the raw reads" || bad "info: raw_read_checksum"
 # a file added to one folder must not silently stand for another folder's file
 mkdir A B; printf '@a\nAC\n+\nIJ\n' > A/a.fq; printf '@b\nGT\n+\nKL\n' > B/b.fq; printf '@c\nTT\n+\nII\n' > B/c.fq
 cat A/a.fq B/b.fq B/c.fq > all; readreplay derive -q -o ab.rrm 'A;B' all
@@ -339,8 +356,8 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     norm xk1.fq | cut -f1 | sort > xk_names
     victim=$(comm -23 x_microbe xk_names | head -1)
     awk -v v="@$victim" 'f{ $0 = (substr($0,1,1)=="A" ? "C" : "A") substr($0,2); f=0 } index($0, v" ")==1 {f=1} {print}' x_raw1.fq > x_mod1.fq
-    expect_ok "a change in a pair removed by trimming does not affect the clean set" readreplay apply -q --no-size-check -o /dev/null s.rrm x_mod1.fq x_raw2.fq
-    expect_fail "...but verify detects it through the dehosted checksum" "dehosted" readreplay verify -q --no-size-check s.rrm x_mod1.fq x_raw2.fq
+    expect_fail "a change in a pair removed by trimming is refused too (checksum of the raw reads)" "raw reads differ" readreplay apply -q --no-size-check -o /dev/null s.rrm x_mod1.fq x_raw2.fq
+    expect_fail "...and verify detects it" "dehosted|raw reads differ" readreplay verify -q --no-size-check s.rrm x_mod1.fq x_raw2.fq
     # --no-trim checks the raw files too (through the clean checksum)
     kvictim=$(head -1 xk_names)
     awk -v v="@$kvictim" 'f{ $0 = (substr($0,1,1)=="A" ? "C" : "A") substr($0,2); f=0 } index($0, v" ")==1 {f=1} {print}' x_raw1.fq > x_modk1.fq

@@ -160,8 +160,12 @@ readreplay apply -o cleaned.fastq sample.rrm R1.fastq.gz R2.fastq.gz
 readreplay apply -1 cleaned_R1.fastq -2 cleaned_R2.fastq sample.rrm R1.fastq.gz R2.fastq.gz
 ```
 
-`apply` exits non-zero if the replayed reads do not match the mask's checksums, so a pipeline that
-checks exit codes (`set -o pipefail`, Nextflow, Snakemake) cannot silently use wrong reads.
+`apply` checks every raw read (name, length, bases, qualities) and the replayed reads against
+checksums in the mask and exits non-zero if they differ. A pipeline that checks exit codes
+(`set -o pipefail`, Nextflow, Snakemake) then stops, but a tool fed through a pipe has already
+received reads by then: treat its result as valid only once `apply` has ended with 0. Masks written
+before 0.3.0 lack the checksum of the raw reads; for them `readreplay verify` or `apply --md5` gives
+the full check.
 
 ### 3. Existing KneadData output → mask
 

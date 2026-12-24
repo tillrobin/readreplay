@@ -269,6 +269,7 @@ int cmd_derive(int argc, char **argv) {
     keyring_t K[2] = { { NULL, 0 }, { NULL, 0 } };
     uint64_t next[2] = { 0, 0 };
     while (pairs_next(&P, &bb[0], &rr[0], &bb[1], &rr[1])) {
+        mb_raw(&B, bb[0], rr[0], bb[1], rr[1]);
         cval_t *e[2] = { NULL, NULL };
         key128_t k1 = { 0, 0 };
         int64_t p1 = -1;

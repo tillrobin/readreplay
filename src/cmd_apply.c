@@ -252,6 +252,11 @@ static int run(int argc, char **argv, int verify) {
      * that the raw files match), the dehosted set when written or verified */
     int want_dh = !all && (verify ? M.sum_dehosted.present : set == SET_DEHOSTED);
     rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
+    rawacc_t acc_raw = { 0 };
+    const int want_raw = !all && M.has_sum_raw;
+    if (!all && !M.has_sum_raw && !want_md5 && !quiet)
+        note("this mask has no checksum of the raw reads (written before 0.3.0): read names and read lengths are "
+             "not checked; use --md5 or 'readreplay verify' for a full check");
 
     const char *outs[4] = { stats, o0, o1, o2 };
     for (int i = 0; i < 4; i++) check_output(outs[i], i > 0);
@@ -283,6 +288,8 @@ static int run(int argc, char **argv, int verify) {
         if (i >= M.n_raw) die("raw input has more %s than the mask records (%llu); wrong files?", nm == 1 ? "reads" : "pairs", (unsigned long long)M.n_raw);
         const block_t *bb[2] = { b1, b2 };
         const rec_t *rr[2] = { r1, r2 };
+        if (want_raw)
+            for (int m = 0; m < nm; m++) rawacc_add(&acc_raw, m, bb[m], rr[m]);
         int kept = bit_get(M.keep, i), is_host = 0;
         if (!kept) {
             if (M.host) is_host = bit_get(M.host, j);
@@ -338,6 +345,17 @@ static int run(int argc, char **argv, int verify) {
                 die("checksum of the 'dehosted' set does not match the mask: the raw files differ from those the mask "
                     "was made from%s", verify ? "" : " (output is invalid)");
         }
+        if (want_raw) {
+            rawacc_finish(&acc_raw);
+            for (int m = 0; m < nm; m++) {
+                if (acc_raw.reads[m] != M.raw_reads[m])
+                    die("the raw reads differ from those the mask was made from (names, lengths, bases or qualities%s)%s",
+                        nm == 2 ? (m ? " of R2" : " of R1") : "", verify ? "" : " (output is invalid)");
+                if ((verify || names == NAMES_RAW) && acc_raw.heads[m] != M.raw_heads[m])
+                    die("the header lines of the raw reads differ from those the mask was made from (text after the read name%s)%s",
+                        nm == 2 ? (m ? " of R2" : " of R1") : "", verify ? "" : " (output is invalid)");
+            }
+        }
         checksum = "ok";
         if (want_md5) md5_check(&M, &P);
     }
@@ -351,16 +369,17 @@ static int run(int argc, char **argv, int verify) {
     if (sf) {
         if (verify)
             fprintf(sf, "{\"command\": \"verify\", \"layout\": \"%s\", \"pairs_raw\": %llu, \"bases_raw\": %llu, \"sets_checked\": [\"clean\"%s], "
-                        "\"pairs_out\": %llu, \"bases_out\": %llu, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
+                        "\"pairs_out\": %llu, \"bases_out\": %llu, \"checksum\": \"%s\", \"raw_reads\": \"%s\", \"md5\": \"%s\"}\n",
                     nm == 1 ? "single" : "paired", (unsigned long long)P.n, (unsigned long long)bases_in, want_dh ? ", \"dehosted\"" : "",
                     (unsigned long long)acc_clean.pairs, (unsigned long long)(acc_clean.bases[0] + acc_clean.bases[1]),
-                    checksum, want_md5 ? "ok" : "not checked");
+                    checksum, want_raw ? "ok" : "not recorded", want_md5 ? "ok" : "not checked");
         else
             fprintf(sf, "{\"command\": \"apply\", \"layout\": \"%s\", \"reads\": \"%s\", \"pairs_raw\": %llu, \"pairs_out\": %llu, \"bases_raw\": %llu, "
-                        "\"bases_out\": %llu, \"trimmed\": %s, \"checksum\": \"%s\", \"md5\": \"%s\"}\n",
+                        "\"bases_out\": %llu, \"trimmed\": %s, \"checksum\": \"%s\", \"raw_reads\": \"%s\", \"md5\": \"%s\"}\n",
                     nm == 1 ? "single" : "paired", all ? "all" : SET_NAME[set], (unsigned long long)P.n, (unsigned long long)nout,
                     (unsigned long long)bases_in, (unsigned long long)(bases[0] + bases[1]),
-                    !all && trim && set == SET_CLEAN ? "true" : "false", checksum, want_md5 ? "ok" : "not checked");
+                    !all && trim && set == SET_CLEAN ? "true" : "false", checksum, all ? "not checked" : want_raw ? "ok" : "not recorded",
+                    want_md5 ? "ok" : "not checked");
         if (sf != stderr && fclose(sf)) die("cannot write %s", stats);
     }
     if (verify && !quiet) note("OK");

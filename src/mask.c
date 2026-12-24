@@ -58,6 +58,45 @@ static uint32_t *dec_trims(const uint8_t *s, size_t sl, uint64_t n, const char *
 
 /* ---------------- builder ---------------- */
 void mb_init(mbuild_t *B) { memset(B, 0, sizeof *B); }
+
+#define RAWACC_CAP (64u << 10)
+static inline void rawacc_put(rawacc_t *A, int slot, uint32_t *crc, const char *p, size_t n) {
+    if (!A->buf[slot]) A->buf[slot] = xmalloc(RAWACC_CAP);
+    if (A->n[slot] + n + 1 > RAWACC_CAP) {
+        *crc = rr_crc32(*crc, A->buf[slot], A->n[slot]);
+        A->n[slot] = 0;
+        if (n + 1 > RAWACC_CAP) {                 /* a long read: directly */
+            *crc = rr_crc32(*crc, p, n);
+            *crc = rr_crc32(*crc, "\n", 1);
+            return;
+        }
+    }
+    memcpy(A->buf[slot] + A->n[slot], p, n);
+    A->buf[slot][A->n[slot] + n] = '\n';
+    A->n[slot] += n + 1;
+}
+void rawacc_add(rawacc_t *A, int m, const block_t *b, const rec_t *r) {
+    rawacc_put(A, m, &A->reads[m], b->d + r->h, r->tl);
+    rawacc_put(A, m, &A->reads[m], b->d + r->s, r->sl);
+    rawacc_put(A, m, &A->reads[m], b->d + r->q, r->sl);
+    rawacc_put(A, 2 + m, &A->heads[m], b->d + r->h, r->hl);
+}
+void rawacc_finish(rawacc_t *A) {
+    for (int m = 0; m < 2; m++) {
+        if (A->buf[m]) A->reads[m] = rr_crc32(A->reads[m], A->buf[m], A->n[m]);
+        if (A->buf[2 + m]) A->heads[m] = rr_crc32(A->heads[m], A->buf[2 + m], A->n[2 + m]);
+    }
+    for (int i = 0; i < 4; i++) {
+        free(A->buf[i]);
+        A->buf[i] = NULL;
+        A->n[i] = 0;
+    }
+}
+void mb_raw(mbuild_t *B, const block_t *b1, const rec_t *r1, const block_t *b2, const rec_t *r2) {
+    rawacc_add(&B->raw, 0, b1, r1);
+    if (b2) rawacc_add(&B->raw, 1, b2, r2);
+    B->n_rawsum++;
+}
 void mb_dehosted(mbuild_t *B) {
     if (B->n_raw) die("internal: dehosted mode must be set before the first pair");
     B->dh = 1;
@@ -269,6 +308,16 @@ uint64_t mb_write(mbuild_t *B, const char *path, const char *rawfiles, const cha
         rrsum_encode(&B->sum_dehosted, sb);
         add_section(&table, &data, SEC_SUM_DEHOSTED, sb, RRSUM_BYTES, &nsec);
     }
+    if (B->n_rawsum != B->n_raw) die("internal: raw checksum covers %llu of %llu reads", (unsigned long long)B->n_rawsum, (unsigned long long)B->n_raw);
+    rawacc_finish(&B->raw);
+    uint8_t rb[RAWSUM_BYTES];
+    for (int m = 0; m < 2; m++) {
+        for (int k = 0; k < 4; k++) {
+            rb[8 * m + k] = (uint8_t)(B->raw.reads[m] >> (8 * k));
+            rb[8 * m + 4 + k] = (uint8_t)(B->raw.heads[m] >> (8 * k));
+        }
+    }
+    add_section(&table, &data, SEC_SUM_RAW, rb, RAWSUM_BYTES, &nsec);
     uint64_t total = write_file(path, B->n_raw, B->n_kept, B->bases, B->dseq, B->dqual, &table, &data, nsec);
     buf_free(&table);
     buf_free(&data);
@@ -340,6 +389,7 @@ static const char *sec_name(uint32_t id) {
         case SEC_META: return "meta";
         case SEC_HOST: return "host";
         case SEC_SUM_DEHOSTED: return "sum_dehosted";
+        case SEC_SUM_RAW: return "sum_raw";
         default: return "unknown";
     }
 }
@@ -387,7 +437,7 @@ void mask_read(const char *path, mask_t *M) {
         M->secs[M->nsecs++] = (secref_t){ id, crc, raw_len, zl, d + pos };
         if (sec_slot(id) >= 0) M->stored[sec_slot(id)] = zl;
         int known = id == SEC_KEEP || (id >= SEC_TRIM3_R1 && id <= SEC_TRIM5_R2) || id == SEC_LAYOUT || id == SEC_RAWFILES || id == SEC_META ||
-                    id == SEC_HOST || id == SEC_SUM_DEHOSTED;
+                    id == SEC_HOST || id == SEC_SUM_DEHOSTED || id == SEC_SUM_RAW;
         if (!known) {
             if (id & 0x8000u) { pos += zl; continue; }   /* optional section from a newer writer */
             die("%s: unknown required section %u (written by a newer readreplay?)", path, id);
@@ -436,6 +486,14 @@ void mask_read(const char *path, mask_t *M) {
                 if (raw_len != RRSUM_BYTES) die("%s: section %s has the wrong length", path, sec_name(id));
                 rrsum_decode(raw, &M->sum_dehosted);
                 break;
+            case SEC_SUM_RAW:
+                if (raw_len != RAWSUM_BYTES) die("%s: section %s has the wrong length", path, sec_name(id));
+                for (int m = 0; m < 2; m++) {
+                    M->raw_reads[m] = get_u32(raw + 8 * m);
+                    M->raw_heads[m] = get_u32(raw + 8 * m + 4);
+                }
+                M->has_sum_raw = 1;
+                break;
         }
         free(raw);
         pos += zl;
@@ -445,6 +503,7 @@ void mask_read(const char *path, mask_t *M) {
     if (M->single && (M->t3[1] || M->t5[1] || M->bases[1] || M->dseq[1] || M->dqual[1] ||
                       (M->sum_dehosted.present && (M->sum_dehosted.bases[1] || M->sum_dehosted.dseq[1] || M->sum_dehosted.dqual[1]))))
         die("%s: single-end mask with R2 data", path);
+    if (M->single && M->has_sum_raw && (M->raw_reads[1] || M->raw_heads[1])) die("%s: single-end mask with R2 data", path);
     uint64_t c = 0;
     for (size_t i = 0; i < M->keep_len; i++) c += (uint64_t)__builtin_popcount(M->keep[i]);
     if (M->n_raw & 7) {

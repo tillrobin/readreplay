@@ -151,7 +151,8 @@ enum {
     SEC_RAWFILES = 16, SEC_META = 17,
     /* optional extensions (bit 15 set: readers that do not know them skip them) */
     SEC_HOST = 0x8001,         /* one bit per pair that is not kept: 1 = host */
-    SEC_SUM_DEHOSTED = 0x8010
+    SEC_SUM_DEHOSTED = 0x8010,
+    SEC_SUM_RAW = 0x8011       /* checksums of all raw reads: names, lengths, bases, qualities */
 };
 /* index into mask_t.stored: ids 0..31 and 0x8000..0x801f */
 static inline int sec_slot(uint32_t id) { return id < 32 ? (int)id : (id >= 0x8000u && id < 0x8020u) ? 32 + (int)(id - 0x8000u) : -1; }
@@ -160,6 +161,14 @@ static inline int sec_slot(uint32_t id) { return id < 32 ? (int)id : (id >= 0x80
 typedef struct { int present; uint64_t pairs, bases[2]; uint32_t dseq[2], dqual[2]; } rrsum_t;
 #define RRSUM_BYTES 40u
 static inline void rrsum_add(rrsum_t *S, int m, const char *seq, const char *qual, uint32_t len);
+
+/* Checksums of all raw reads, per mate (see docs/format.md, section sum_raw):
+ * reads = CRC-32 of "first word of the header\nbases\nqualities\n" of every read; heads = CRC-32 of "whole header\n".
+ * Unlike the checksums of the read sets they tell where a read ends and what it is called. */
+#define RAWSUM_BYTES 16u
+typedef struct { uint32_t reads[2], heads[2]; uint8_t *buf[4]; size_t n[4]; } rawacc_t;
+void rawacc_add(rawacc_t *A, int m, const block_t *b, const rec_t *r);
+void rawacc_finish(rawacc_t *A);
 
 /* A section as stored in the file (compressed), kept so that a mask can be rewritten verbatim. */
 typedef struct { uint32_t id, crc; uint64_t raw_len, z_len; const uint8_t *z; } secref_t;
@@ -175,6 +184,8 @@ typedef struct {
     uint8_t *host;
     uint64_t n_host;
     rrsum_t sum_dehosted;
+    int has_sum_raw;                         /* sum_raw section present (masks written by 0.3.0 or later) */
+    uint32_t raw_reads[2], raw_heads[2];
     uint64_t file_size;
     uint64_t stored[64];                     /* stored size per section slot (sec_slot), for info */
     uint8_t *file;                           /* whole file; secs[] point into it */
@@ -200,9 +211,13 @@ typedef struct {
     bits_t host;                             /* over the pairs that are not kept */
     uint64_t n_host, n_missing;              /* n_missing > 0: dehosted set not recorded */
     rrsum_t sum_dehosted;
+    rawacc_t raw;                            /* every raw read, added by mb_raw */
+    uint64_t n_rawsum;
 } mbuild_t;
 void mb_init(mbuild_t *B);
 void mb_drop(mbuild_t *B);
+/* every raw pair, in order, exactly once (before mb_keep, mb_drop, ...): checksums of the raw reads */
+void mb_raw(mbuild_t *B, const block_t *b1, const rec_t *r1, const block_t *b2, const rec_t *r2);
 void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
              const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2);
 /* finalises bit field and writes the file atomically (path.tmp + rename) */

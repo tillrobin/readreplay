@@ -204,6 +204,7 @@ int cmd_from_sam(int argc, char **argv) {
         for (;;) {
             if (!pairs_next(&P, &bb[0], &rr[0], &bb[1], &rr[1]))
                 die("read %s from the SAM was not found in the raw input (order differs, or wrong raw files)", s[0].name);
+            mb_raw(&B, bb[0], rr[0], bb[1], rr[1]);
             size_t kl = name_core_len(bb[0]->d + rr[0]->h, rr[0]->tl);
             if (kl == s[0].core && !memcmp(bb[0]->d + rr[0]->h, s[0].name, kl)) break;
             mb_drop(&B);
@@ -251,7 +252,10 @@ int cmd_from_sam(int argc, char **argv) {
         }
         writer_pair(&W, bb[0], rr[0], off[0], len[0], bb[1], rr[1], off[1], len[1]);
     }
-    while (pairs_next(&P, &bb[0], &rr[0], &bb[1], &rr[1])) mb_drop(&B);
+    while (pairs_next(&P, &bb[0], &rr[0], &bb[1], &rr[1])) {
+        mb_raw(&B, bb[0], rr[0], bb[1], rr[1]);
+        mb_drop(&B);
+    }
     pairs_close(&P);
     writer_close(&W);
     if (sf_in != stdin) fclose(sf_in);

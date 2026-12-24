@@ -72,6 +72,7 @@ below). A reader that does not know them still rebuilds the clean set.
 |---|---|---|
 | 0x8001 | host | bit field with one bit per pair that is **not** kept, in raw order (bit *j* is `byte[j >> 3] >> (j & 7) & 1`); 1 = the pair was classed as host, either after trimming or, for pairs the trimmer removed, at full length. Length ⌈(raw pairs − kept pairs) / 8⌉; unused high bits are 0 |
 | 0x8010 | sum_dehosted | 40 bytes: number of pairs (u64), bases R1 (u64), bases R2 (u64), CRC-32 of the R1 sequences, R1 qualities, R2 sequences, R2 qualities (u32 each) of the dehosted set |
+| 0x8011 | sum_raw | 16 bytes: for R1, then R2 (0 for single-end masks): CRC-32 of the reads and CRC-32 of the header lines of all raw reads (u32 each), see *Checksums*. Written since 0.3.0 |
 
 The two sections come together. Readers check the length of `host`, that its unused bits are 0,
 and that the pair count in `sum_dehosted` equals raw pairs minus host pairs.
@@ -115,6 +116,18 @@ raw order, and separately over their qualities (CRC-32 as in zlib, initial value
 not included, so the output naming style does not matter. `readreplay apply` recomputes them and
 fails if they differ. That catches wrong, swapped, truncated or altered raw files, and a damaged
 mask, even when the raw file sizes happen to match.
+
+These CRCs run over the bases and qualities alone: they do not tell where one read ends, what it
+is called, or which bases lie outside the kept part. The section `sum_raw` (masks written by 0.3.0
+or later) closes that gap with two CRCs per mate over all raw reads, in raw order:
+
+- reads: for every read the first word of its header line (without `@`), a line feed, the bases, a
+  line feed, the qualities, a line feed;
+- header lines: for every read the whole header line (without `@` and line end), a line feed.
+
+`apply` and `verify` always compare the first with the raw reads they are given. The second is
+compared by `verify` and by `apply --names raw`, the only output that contains the rest of the
+header. For masks without `sum_raw`, use `verify` or `apply --md5` for the same assurance.
 
 ## Raw pair order and names
 

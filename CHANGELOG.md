@@ -92,6 +92,12 @@ are refused by 0.2.x and older.
 
 ### Fixes, tests and documentation
 
+- **Checksum of the raw reads.** The checksums of 0.2.x cover the bases and qualities of the reads
+  written, not where a read ends or what it is called: raw files with the same bases in other reads,
+  or other read names, were accepted by `apply` (not by `verify` or `--md5`), and `--no-trim` did
+  not check the bases outside the kept part. New masks carry a checksum of all raw reads (names,
+  lengths, bases, qualities; optional section `sum_raw`, skipped by 0.2.x), which `apply` and
+  `verify` always check. For older masks `apply` says that this check is missing.
 - Inputs are safe in more cases (all also in 0.2.x): two outputs that are one file through a link to
   a file that does not exist yet are refused (both mates were written into one file, exit 0); the
   temporary mask is a new file of its own (a raw file named `MASK.tmp<number>` was replaced);

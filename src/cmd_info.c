@@ -58,6 +58,7 @@ int cmd_info(int argc, char **argv) {
             (unsigned long long)M.stored[SEC_META]);
     /* read sets this mask can rebuild */
     fprintf(f, ", \"read_sets\": [\"clean\"%s]", M.sum_dehosted.present ? ", \"dehosted\"" : "");
+    fprintf(f, ", \"raw_read_checksum\": %s", M.has_sum_raw ? "true" : "false");
     if (M.host)
         fprintf(f, ", \"dehosted\": {\"pairs_host\": %llu, \"pairs_dehosted\": %llu, \"section_bytes\": {\"host\": %llu, "
                    "\"sum_dehosted\": %llu}}",
