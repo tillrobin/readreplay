@@ -141,6 +141,14 @@ if [ "$SE" -eq 0 ]; then
     [ "$R1" != "$R2" ] || die "R1 and R2 are the same"
 fi
 for f in "${F1[@]}" "${F2[@]}"; do [ -r "$f" ] && [ -s "$f" ] || die "cannot read input file or folder (or empty): $f"; done
+# an output that is one of the raw files (also through a link) would destroy it
+for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS"; do
+    [ -n "$o" ] && [ -f "$o" ] || continue
+    for f in "${F1[@]}" "${F2[@]}"; do
+        [ -d "$f" ] && set -- "$f"/* || set -- "$f"
+        for g in "$@"; do [ ! "$o" -ef "$g" ] || die "output $o is one of the input files"; done
+    done
+done
 if [ -n "$LR" ]; then
     [ -f "$IDX" ] && [ -r "$IDX" ] && [ -s "$IDX" ] || die "-x: cannot read the minimap2 index or host FASTA $IDX"
 else

@@ -125,3 +125,13 @@ void buf_free(buf_t *b) {
     free(b->d);
     memset(b, 0, sizeof *b);
 }
+
+/* An output that is one of the inputs (files or folders, also through a link) would be emptied when opened and deleted when the run then fails. */
+void refuse_input_as_output(const char *out, const char *spec) {
+    struct stat so, si;
+    if (!out || !spec || !strcmp(out, "-") || stat(out, &so) || !S_ISREG(so.st_mode)) return;
+    char *list = spec_expand(spec, NULL, 0), *save = NULL;
+    for (char *f = strtok_r(list, ";", &save); f; f = strtok_r(NULL, ";", &save))
+        if (!stat(f, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is one of the input files", out);
+    free(list);
+}

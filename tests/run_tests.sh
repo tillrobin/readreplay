@@ -642,9 +642,9 @@ expect_fail "from-sam: an empty SEQ for a read that has bases is refused" "not a
 
 # ---------- an output that is one of the raw files must be refused before it is opened ----------
 cp star.fq own.fq; ln -sf own.fq own_link.fq
-expect_fail "apply -o onto its raw input is refused" "one of the raw input files" readreplay apply -q --no-size-check -o own.fq star.rrm own.fq
-expect_fail "...also through a link and with mask '-'" "one of the raw input files" readreplay apply -q -o own_link.fq - own.fq
-expect_fail "from-sam --emit onto its raw input is refused" "one of the raw input files" readreplay from-sam --single -q --emit own.fq -o x.rrm own.fq star.sam
+expect_fail "apply -o onto its raw input is refused" "one of the input files" readreplay apply -q --no-size-check -o own.fq star.rrm own.fq
+expect_fail "...also through a link and with mask '-'" "one of the input files" readreplay apply -q -o own_link.fq - own.fq
+expect_fail "from-sam --emit onto its raw input is refused" "one of the input files" readreplay from-sam --single -q --emit own.fq -o x.rrm own.fq star.sam
 same "...and the raw file is untouched" own.fq star.fq
 
 # ---------- Nextflow samplesheet and host index (stub run; needs nextflow) ----------
@@ -667,6 +667,31 @@ if command -v nextflow >/dev/null; then
 else
     skip "nextflow not installed: samplesheet and host index tests"
 fi
+
+# ---------- an output that is one of the input files must be refused before it is opened ----------
+mkdir -p own; cp sample_L001_R1.fastq.gz own/r1.gz; cp sample_L001_R2.fastq.gz own/r2.gz; ln -sf r1.gz own/link.gz
+readreplay apply -q -1 own/c1.fq -2 own/c2.fq - own/r1.gz own/r2.gz
+readreplay derive -q -o own/s.rrm own/r1.gz own/r2.gz own/c1.fq own/c2.fq; cp own/s.rrm own/keep.rrm
+MSG="is one of the input files"
+expect_fail "apply -o onto a raw file is refused" "$MSG" readreplay apply -q -o own/r1.gz own/s.rrm own/r1.gz own/r2.gz
+expect_fail "apply -2 onto a raw file through a link is refused" "$MSG" readreplay apply -q -1 own/x.fq -2 own/link.gz own/s.rrm own/r1.gz own/r2.gz
+expect_fail "apply -o onto the second file of a list is refused" "$MSG" readreplay apply -q -o own/r1.gz - "sample_L002_R1.fastq.gz;own/r1.gz" "sample_L002_R2.fastq.gz;own/r2.gz"
+expect_fail "apply -o onto the mask is refused" "$MSG" readreplay apply -q -o own/s.rrm own/s.rrm own/r1.gz own/r2.gz
+expect_fail "derive -o onto a raw file is refused" "$MSG" readreplay derive -q -o own/r2.gz own/r1.gz own/r2.gz own/c1.fq own/c2.fq
+expect_fail "from-sam -o onto a raw file is refused" "$MSG" readreplay from-sam -q -o own/r1.gz own/r1.gz own/r2.gz /dev/null
+expect_fail "from-sam --emit onto a raw file is refused" "$MSG" readreplay from-sam -q -o own/x.rrm --emit own/r1.gz own/r1.gz own/r2.gz /dev/null
+if [ -e host.1.bt2 ]; then
+    expect_fail "readreplay-clean -o onto a raw file is refused" "$MSG" readreplay-clean -1 own/r1.gz -2 own/r2.gz -x host -o own/r1.gz
+    expect_fail "readreplay-clean --emit onto a raw file is refused" "$MSG" readreplay-clean -1 own/r1.gz -2 own/r2.gz -x host -o own/x.rrm --emit own/link.gz
+fi
+mkdir -p own/dir; ln own/r1.gz own/dir/a.fastq.gz
+expect_fail "derive -o onto a file in the raw folder is refused" "$MSG" readreplay derive -q -o own/r1.gz own/dir own/c1.fq
+if [ -e host.1.bt2 ]; then
+    expect_fail "readreplay-clean -o onto a file in the raw folder is refused" "$MSG" readreplay-clean -U own/dir -x host -o own/r1.gz
+fi
+same "...and raw R1 is untouched" own/r1.gz sample_L001_R1.fastq.gz
+same "...and raw R2 is untouched" own/r2.gz sample_L001_R2.fastq.gz
+same "...and the mask is untouched" own/s.rrm own/keep.rrm
 
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

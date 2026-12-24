@@ -88,11 +88,8 @@ and long reads are refused by 0.2.0 and older.
 
 ### Fixes, tests and documentation
 
-- `apply` and `from-sam` refuse an output that is one of the raw input files (also through a link).
-  Before, `apply -o raw.fq mask raw.fq` emptied the raw file and then deleted it.
 - `readreplay-clean` gives the mask its final name only after all checks: an interrupted run could leave
   a wrong mask, and a failed rerun deleted an earlier good one.
-- Mask reader: implausible counts in a crafted mask are refused (memory errors before).
 - `from-sam`: empty reads and single bases of quality 9 no longer stop a long-read run.
 - Nextflow: lanes of one sample may have equal file names in different folders.
 - Real single-end data (public; two Ion Torrent runs, and R1 of one human and one mouse Illumina run):
@@ -110,6 +107,15 @@ and long reads are refused by 0.2.0 and older.
   optional sections is stated exactly (bit 15 of the id).
 - README: single-end and long reads; gravlax and Cerberus under related work.
 - Help texts cover single-end and long reads.
+
+## 0.2.1 (2026-12-24)
+
+- **Fixed, data loss: an output that is one of the input files is refused before it is opened**, also
+  through a link. Before, `apply -o`/`-1`/`-2` onto a raw file, `derive -o` and `readreplay-clean
+  -o`/`--emit` onto a raw file, and `apply -o` onto the mask emptied, replaced or deleted that input
+  file. All versions up to 0.2.0 are affected; runs with separate output files are not.
+- Fixed: a crafted mask with false counts could read or write outside memory; it is refused.
+- The fixes are also part of 0.3.0.
 
 ## 0.2.0 (2026-12-18)
 

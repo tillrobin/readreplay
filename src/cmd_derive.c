@@ -235,6 +235,10 @@ int cmd_derive(int argc, char **argv) {
     }
     int nargs = argc - optind;
     if ((nargs != 4 && nargs != 2) || !out) die("%s", usage);
+    for (int k = optind; k < argc; k++) {
+        refuse_input_as_output(out, argv[k]);
+        refuse_input_as_output(stats, argv[k]);
+    }
     const int nm = nargs / 2;
     const char *raw1 = argv[optind], *raw2 = nm == 2 ? argv[optind + 1] : NULL;
     char *metatxt = build_meta(style == STYLE_TOKEN ? "derive" : "derive (kneaddata names)", argc, argv, meta);
