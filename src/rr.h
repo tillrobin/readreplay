@@ -44,14 +44,20 @@ void md5_hex(md5_t *m, char out[33]);
 typedef struct { uint64_t a, b; } key128_t;
 key128_t hash128(const void *p, size_t n);
 
-/* name key (96 of the 128 hash bits), length (bit 31 = used flag), CRC of sequence + quality, and
- * anchor = hash of the first RR_ANCHOR_K bases (0 if shorter), used by derive to find long reads fast */
-typedef struct { uint64_t ka; uint32_t kb, len, crc, anchor; } hent_t;
-typedef struct { hent_t *e; uint64_t cap, n; } htab_t;
-void ht_init(htab_t *t, uint64_t expect);
-int ht_insert(htab_t *t, key128_t k, uint32_t len, uint32_t crc, uint32_t anchor); /* 0 = duplicate */
-hent_t *ht_find(htab_t *t, key128_t k);
-void ht_free(htab_t *t);
+/* Set of name keys (96 of the 128 hash bits each), numbered 0, 1, ... in the order they were added. */
+typedef struct { uint32_t w[3]; } key96_t;
+typedef struct { key96_t *k; uint64_t n, cap; uint32_t *slot; int pbits; } keyset_t;
+void ks_init(keyset_t *t);
+void ks_copy(keyset_t *t, const keyset_t *from, uint64_t n);   /* new set with the first n keys of from */
+int ks_add(keyset_t *t, key128_t k);                           /* 0 = already present */
+int64_t ks_find(const keyset_t *t, key128_t k);                /* number of the key or -1 */
+void ks_free(keyset_t *t);
+static inline int key_eq(const key96_t *x, key128_t k) {
+    return x->w[0] == (uint32_t)k.a && x->w[1] == (uint32_t)(k.a >> 32) && x->w[2] == (uint32_t)k.b;
+}
+static inline void ks_prefetch(const keyset_t *t, key128_t k) {
+    __builtin_prefetch(&t->slot[k.a & (((uint64_t)1 << t->pbits) - 1)]);
+}
 
 /* ---------------- fastq.c ---------------- */
 /* Offsets into block data. h: name (after '@'); hl: full header length without CR;

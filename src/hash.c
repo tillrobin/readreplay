@@ -1,6 +1,6 @@
-/* 128-bit name hashing (MurmurHash3 x64_128, public domain, A. Appleby) and an
- * open-addressing table keyed by it. 128-bit keys make accidental collisions between
- * read names negligible (about n^2 / 2^129). */
+/* 128-bit name hashing (MurmurHash3 x64_128, public domain, A. Appleby) and a set of such keys.
+ * 96 of the 128 bits are kept, which makes accidental collisions between read names negligible
+ * (about n^2 / 2^97); a collision would be reported as a duplicate name. */
 #include "rr.h"
 
 #include <stdlib.h>
@@ -53,66 +53,87 @@ key128_t hash128(const void *key, size_t len) {
     h1 += h2; h2 += h1;
     h1 = fmix64(h1); h2 = fmix64(h2);
     h1 += h2; h2 += h1;
-    key128_t k = { h1, h2 };
-    if (!k.a && !k.b) k.b = 1;                /* (0,0) marks an empty slot */
-    return k;
+    return (key128_t){ h1, h2 };
 }
 
-void ht_init(htab_t *t, uint64_t expect) {
-    uint64_t c = 1024;
-    while (c < expect + expect / 2) c <<= 1;
-    t->cap = c;
-    t->n = 0;
-    t->e = xcalloc(c, sizeof(hent_t));
-}
+/* ---------------- set of name keys ---------------- */
+/* The keys lie in an array in the order they were added; "slot" is an open-addressing index into it
+ * with 4 bytes per slot, at most 3/4 full. A slot is 0 (empty) or position + 1 in the low "pbits"
+ * bits and, above them, further hash bits, so that a slot of another key is nearly always recognised
+ * without looking at the array. Whether a key is present is decided by comparing all 96 bits.
+ * Growing needs no second copy: the index is dropped and built again from the array, and the array
+ * grows with realloc, which moves large blocks by remapping them. */
+#define KS_MIN_BITS 10
+#define KS_MAX_BITS 32
 
-static void ht_grow(htab_t *t) {
-    htab_t nt;
-    nt.cap = t->cap * 2;
-    nt.n = 0;
-    nt.e = xcalloc(nt.cap, sizeof(hent_t));
-    for (uint64_t i = 0; i < t->cap; i++) {
-        hent_t *e = &t->e[i];
-        if (!e->ka && !e->kb) continue;
-        uint64_t j = e->ka & (nt.cap - 1);
-        while (nt.e[j].ka || nt.e[j].kb) j = (j + 1) & (nt.cap - 1);
-        nt.e[j] = *e;
-        nt.n++;
+static inline uint32_t ks_tag(const keyset_t *t, uint64_t a) { return (uint32_t)((a >> 32) << t->pbits); }
+static inline uint32_t ks_pmask(const keyset_t *t) { return (uint32_t)(((uint64_t)1 << t->pbits) - 1); }
+static inline uint64_t ks_a(const key96_t *k) { return (uint64_t)k->w[1] << 32 | k->w[0]; }
+
+static void ks_index(keyset_t *t, int pbits) {          /* (re)build the index with 2^pbits slots */
+    free(t->slot);
+    t->pbits = pbits;
+    t->slot = xcalloc((size_t)1 << pbits, sizeof *t->slot);
+    const uint64_t m = ((uint64_t)1 << pbits) - 1;
+    for (uint64_t i = 0; i < t->n; i++) {
+        if (i + 16 < t->n) __builtin_prefetch(&t->slot[ks_a(&t->k[i + 16]) & m], 1);
+        const uint64_t a = ks_a(&t->k[i]);
+        uint64_t j = a & m;
+        while (t->slot[j]) j = (j + 1) & m;
+        t->slot[j] = ks_tag(t, a) | (uint32_t)(i + 1);
     }
-    free(t->e);
-    *t = nt;
 }
 
-int ht_insert(htab_t *t, key128_t k, uint32_t len, uint32_t crc, uint32_t anchor) {
-    if ((t->n + 1) * 10 > t->cap * 7) ht_grow(t);
-    const uint32_t kb = (uint32_t)k.b;
-    if (!k.a && !kb) k.a = 1;                          /* the all-zero key marks empty slots */
-    uint64_t j = k.a & (t->cap - 1);
-    while (t->e[j].ka || t->e[j].kb) {
-        if (t->e[j].ka == k.a && t->e[j].kb == kb) return 0;
-        j = (j + 1) & (t->cap - 1);
+void ks_init(keyset_t *t) {
+    memset(t, 0, sizeof *t);
+    ks_index(t, KS_MIN_BITS);
+}
+
+void ks_copy(keyset_t *t, const keyset_t *from, uint64_t n) {
+    if (n > from->n) die("internal: key set copy");
+    memset(t, 0, sizeof *t);
+    t->n = n;
+    t->cap = n;
+    t->k = xmalloc((size_t)n * sizeof *t->k);
+    if (n) memcpy(t->k, from->k, (size_t)n * sizeof *t->k);
+    ks_index(t, from->pbits);
+}
+
+/* position of the key, or -1 with *at = the empty slot where it belongs */
+static inline int64_t ks_lookup(const keyset_t *t, key128_t k, uint64_t *at) {
+    const uint64_t m = ((uint64_t)1 << t->pbits) - 1;
+    const uint32_t tag = ks_tag(t, k.a), pm = ks_pmask(t);
+    uint64_t j = k.a & m;
+    for (uint32_t s; (s = t->slot[j]); j = (j + 1) & m)
+        if (!((s ^ tag) & ~pm) && key_eq(&t->k[(s & pm) - 1], k)) return (int64_t)(s & pm) - 1;
+    *at = j;
+    return -1;
+}
+
+int ks_add(keyset_t *t, key128_t k) {
+    if (t->n + 1 > ((uint64_t)3 << t->pbits) / 4) {
+        if (t->pbits == KS_MAX_BITS) die("too many reads for one name table (%llu)", (unsigned long long)t->n);
+        ks_index(t, t->pbits + 1);
     }
-    t->e[j].ka = k.a;
-    t->e[j].kb = kb;
-    t->e[j].len = len;
-    t->e[j].crc = crc;
-    t->e[j].anchor = anchor;
+    uint64_t j = 0;
+    if (ks_lookup(t, k, &j) >= 0) return 0;
+    if (t->n == t->cap) {
+        t->cap = t->cap < 4096 ? 4096 : t->cap + t->cap / 2;
+        t->k = xrealloc(t->k, (size_t)t->cap * sizeof *t->k);
+    }
+    t->k[t->n] = (key96_t){ { (uint32_t)k.a, (uint32_t)(k.a >> 32), (uint32_t)k.b } };
     t->n++;
+    t->slot[j] = ks_tag(t, k.a) | (uint32_t)t->n;
     return 1;
 }
 
-hent_t *ht_find(htab_t *t, key128_t k) {
-    const uint32_t kb = (uint32_t)k.b;
-    if (!k.a && !kb) k.a = 1;
-    uint64_t j = k.a & (t->cap - 1);
-    while (t->e[j].ka || t->e[j].kb) {
-        if (t->e[j].ka == k.a && t->e[j].kb == kb) return &t->e[j];
-        j = (j + 1) & (t->cap - 1);
-    }
-    return NULL;
+int64_t ks_find(const keyset_t *t, key128_t k) {
+    uint64_t j = 0;
+    return ks_lookup(t, k, &j);
 }
 
-void ht_free(htab_t *t) {
-    free(t->e);
+void ks_free(keyset_t *t) {
+    free(t->k);
+    free(t->slot);
     memset(t, 0, sizeof *t);
 }
