@@ -9,9 +9,10 @@
 [![Release](https://img.shields.io/github/v/release/tillrobin/readreplay)](https://github.com/tillrobin/readreplay/releases/latest)
 [![Licence: MIT](https://img.shields.io/badge/licence-MIT-blue)](LICENSE)
 
-**Keep raw reads, not cleaned copies.** readreplay records how paired-end reads were cleaned
+**Keep raw reads, not cleaned copies.** readreplay records how sequencing reads were cleaned
 (trimming and host removal) in a small mask, and rebuilds the cleaned reads from the raw reads
-whenever a tool needs them, checked against checksums.
+whenever a tool needs them, checked against checksums. It handles paired-end and single-end
+Illumina reads and, from 0.3.0, Nanopore and PacBio HiFi reads.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/flow_dark.svg">
@@ -36,8 +37,11 @@ recorded result is not.
 
 - **Exact.** Replayed reads are byte-identical to the original cleaning output. Every replay is
   checked against checksums in the mask, so wrong, swapped or altered raw files are rejected.
-- **KneadData-compatible.** `readreplay-clean` performs the same trimming and host removal as
-  KneadData 0.12; masks can also be made from existing KneadData, Hostile or Deacon output.
+- **KneadData-compatible.** For Illumina reads, `readreplay-clean` performs the same trimming and
+  host removal as KneadData 0.12; masks can also be made from existing KneadData, Hostile or
+  Deacon output.
+- **Long reads.** Nanopore and PacBio HiFi reads are filtered with chopper and cleared of host
+  reads with minimap2, as Hostile does it ([step 6](#6-long-reads-nanopore-and-pacbio-hifi)).
 - **Streaming and self-describing.** No temporary FASTQ files. The mask stores size and MD5 of
   the raw files, the trimming steps, the host index and the tool versions.
 
@@ -52,7 +56,8 @@ Research (HZI), Braunschweig, Germany (see [Author and contact](#author-and-cont
 </picture>
 
 - **Once per sample,** `readreplay-clean` trims the raw reads and removes host reads, as KneadData
-  does, and writes only the mask ([step 1](#1-first-run-clean-and-record)).
+  does (long reads: as chopper and Hostile), and writes only the mask
+  ([step 1](#1-first-run-clean-and-record)).
 - **Or from existing output:** reads cleaned earlier by KneadData, Hostile or Deacon are turned
   into a mask by `readreplay derive`. After `readreplay verify`, the cleaned files are no longer
   needed ([step 3](#3-existing-kneaddata-output--mask)).
@@ -79,6 +84,8 @@ readreplay version
 
 The archive holds `readreplay`, `readreplay-clean` and `readreplay-bench`. Without conda, install
 bowtie2 and Trimmomatic otherwise and copy the three files to a folder in your `PATH`.
+Single-end and long reads need readreplay 0.3.0 or later. Long reads use minimap2 and chopper
+(both in Bioconda) instead of bowtie2 and Trimmomatic.
 
 **From source** (a C compiler and zlib; same dependencies as above):
 
@@ -86,7 +93,7 @@ bowtie2 and Trimmomatic otherwise and copy the three files to a folder in your `
 git clone https://github.com/tillrobin/readreplay.git
 cd readreplay
 make            # builds ./readreplay (make static: a statically linked binary)
-make test       # synthetic data; uses bowtie2/Trimmomatic/KneadData if installed
+make test       # synthetic data; uses bowtie2, Trimmomatic, KneadData, minimap2, chopper etc. if installed
 make install PREFIX=$CONDA_PREFIX     # or $HOME/.local without conda
 ```
 
@@ -186,6 +193,56 @@ the cleaned reads only. Measured with 16 threads on an exclusive node, two runs 
 [`dehosted_checks.tsv`](docs/benchmarks/dehosted_checks.tsv),
 [`dehosted_gz_sizes.tsv`](docs/benchmarks/dehosted_gz_sizes.tsv).
 
+### 5. Single-end reads
+
+Give the reads as `-U`, and one raw file instead of two everywhere else:
+
+```bash
+readreplay-clean -U sample.fastq.gz -x host_index -o sample.rrm -t 8
+readreplay apply -o cleaned.fastq sample.rrm sample.fastq.gz
+readreplay verify sample.rrm sample.fastq.gz
+readreplay derive -o sample.rrm sample.fastq.gz cleaned.fastq    # mask from reads cleaned before
+```
+
+Settings and output are those of `kneaddata --unpaired` (checked in the test suite).
+`--reads dehosted` works as for pairs.
+
+### 6. Long reads: Nanopore and PacBio HiFi
+
+Build the minimap2 index of the host once, with the preset of your platform. The raw reads are one
+file, several files joined by `;`, or a folder such as `fastq_pass/barcode01`:
+
+```bash
+minimap2 -x map-ont  -d host.map-ont.mmi  host.fa      # Nanopore
+minimap2 -x map-hifi -d host.map-hifi.mmi host.fa      # PacBio HiFi
+
+readreplay-clean --ont  -U fastq_pass/barcode01 -x host.map-ont.mmi -o barcode01.rrm -t 8
+readreplay-clean --hifi -U sample.hifi_reads.fastq.gz -x host.map-hifi.mmi -o sample.rrm -t 8
+
+readreplay apply --names raw -o cleaned.fastq barcode01.rrm fastq_pass/barcode01
+```
+
+- **Read filter.** `--ont` runs `chopper -l 1000 -q 10` (minimum length and mean quality); `--hifi`
+  has no read filter. `--min-length` and `--min-quality` change this, 0 switches a limit off. Reads
+  are kept or removed whole, never trimmed.
+- **Host removal** as in Hostile: `minimap2 -a --secondary=no`, and a read is removed if its primary
+  alignment is mapped. `--hifi` adds `-x map-hifi`; `--minimap2-options` passes further options.
+- **Folders** are read in natural order (`run_2` before `run_10`). `apply` and `verify` take one
+  folder and use only the files the mask records. After a run on several folders, list the files.
+- **Names.** `--names raw` keeps the whole header line, including Nanopore's `runid=`. Without it,
+  `apply` writes KneadData-style names for long reads too.
+- **`--no-dehosted`** saves time when many reads fail the filter: otherwise those are aligned as
+  well, for the host-free set.
+
+On five Nanopore runs and one PacBio HiFi run of mouse gut (public data), the cleaned and the
+host-free reads were identical to chopper + Hostile 2.0.2 (Nanopore) and minimap2 + samtools (HiFi).
+The masks took 4 to 262 KB. Gzipped cleaned Nanopore reads were 85 to about 40,000 times larger
+than the mask, depending on how many reads are kept.
+
+**Limits.** A mask holds one piece per raw read, so reads split during cleaning cannot be recorded;
+`derive` then stops with an error. Input is FASTQ, not BAM, so methylation tags of a BAM are not
+kept. readreplay 0.2.0 and older refuse masks of single-end and long reads.
+
 ### Inspect a mask
 
 ```bash
@@ -196,16 +253,17 @@ readreplay info sample.rrm      # JSON: counts, sizes, raw files, provenance
 
 | Command | Purpose |
 |---|---|
-| `readreplay-clean` | KneadData-compatible trimming and host removal; writes a mask, optionally emits reads |
-| `readreplay apply` | rebuild the cleaned pairs (interleaved, or `-1/-2`); `--reads dehosted` for host-free untrimmed pairs |
+| `readreplay-clean` | trimming and host removal, KneadData-compatible or for long reads; writes a mask, optionally emits reads |
+| `readreplay apply` | rebuild the cleaned reads (pairs interleaved, or `-1/-2`); `--reads dehosted` for host-free untrimmed reads |
 | `readreplay verify` | `apply` without output, for every recorded read set, plus MD5 check of the raw files |
 | `readreplay derive` | mask from raw reads and existing cleaned reads |
 | `readreplay info` | describe a mask |
-| `readreplay-bench` | measure readreplay on your own server and samples |
+| `readreplay-bench` | measure readreplay on your own server and samples (paired-end) |
 | `readreplay from-sam`, `join-trimmed` | internal steps of `readreplay-clean` |
 
 Run any command with `--help` for its options. Read names in the output: KneadData style
-(`name#0/1`, default), `plain` (`name/1`) or `core` (`name`), via `--names`.
+(`name#0/1`, default), `plain` (`name/1`), `core` (`name`) or `raw` (the raw header line), via
+`--names`.
 
 ## Nextflow pipeline
 
@@ -220,8 +278,8 @@ writing (`--verify false` to skip). `--mode derive` with the columns `clean_1,cl
 from existing cleaned reads; `--dehosted false` leaves out the host-free record.
 
 Single-end and long reads in the same samplesheet: leave `fastq_2` empty for single reads, and add
-a column `platform` (`illumina`, the default, `ont` or `hifi`). `fastq_1` may also be a folder,
-such as a Nanopore `fastq_pass/barcode01`. Long reads need the host genome as `--host_fasta` (the
+a column `platform` (`illumina`, the default, `ont` or `hifi`). For long reads, `fastq_1` may also be
+one folder per sample, such as `fastq_pass/barcode01`. Long reads need the host genome as `--host_fasta` (the
 minimap2 index for each preset is built once) or ready indexes as `--host_mmi_ont`/`--host_mmi_hifi`:
 
 ```csv
@@ -232,11 +290,11 @@ mouse3,run1/fastq_pass/barcode03,,ont
 mouse4,mouse4.hifi_reads.fastq.gz,,hifi
 ```
 
-The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic
-(from 0.3.0 also minimap2 and chopper);
-build it yourself with `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.2.0 .`.
-With `-profile conda`, bowtie2 and Trimmomatic come from Bioconda and readreplay must be in `PATH`
-(see [Installation](#installation)).
+The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic,
+from 0.3.0 also minimap2 and chopper. The image set by default is still 0.2.0, for read pairs only.
+For single-end and long reads, build one with `docker build -f containers/Dockerfile -t readreplay:dev .`
+and add `--container readreplay:dev`. With `-profile conda`, these tools come from Bioconda and
+readreplay must be in `PATH` (see [Installation](#installation)).
 
 ## Compatibility with KneadData
 
@@ -263,8 +321,8 @@ Deliberate differences:
 
 ## Masks from other host-removal tools
 
-`readreplay derive` works with any tool that keeps or drops whole read pairs and at most trims
-bases at either end, as long as the original read names are kept. The test suite checks two
+`readreplay derive` works with any tool that keeps or drops whole reads or read pairs and at most
+trims bases at either end, as long as the original read names are kept. The test suite checks two
 host-removal tools on synthetic data:
 
 | Tool | Tested version | Replay equals tool output | Note |
@@ -273,7 +331,9 @@ host-removal tools on synthetic data:
 | [Deacon](https://github.com/bede/deacon) | 0.20.0 | yes | not with `--rename` |
 
 With renamed reads (`--rename`), `derive` stops with an error and writes no mask. Tools that
-change bases (masking with `N`, correcting overlapping mates) cannot be represented by a mask.
+change bases (masking with `N`, correcting overlapping mates) cannot be represented by a mask. Long reads
+work too, e.g. those cleaned by chopper and Hostile with minimap2:
+`readreplay derive -o barcode01.rrm fastq_pass/barcode01 cleaned.fastq.gz`.
 
 ## How it works
 
@@ -285,6 +345,9 @@ change bases (masking with `N`, correcting overlapping mates) cannot be represen
    where each cleaned read sits within its raw read.
 4. The mask holds a bit per raw pair, the trimmed lengths and a host bit per removed pair,
    compressed with zlib, plus checksums of both read sets. Format: [`docs/format.md`](docs/format.md).
+
+Single-end reads take the same path as one stream. For long reads, chopper replaces Trimmomatic and
+minimap2 replaces bowtie2; chopper runs on one thread, which keeps the raw order.
 
 ## Benchmarks
 
@@ -405,7 +468,7 @@ reads.*
 
 ## Benchmark on your own server and samples
 
-`readreplay-bench` runs the comparison for one of your samples: the first run, reading stored
+`readreplay-bench` runs the comparison for one of your paired-end samples: the first run, reading stored
 cleaned reads versus `readreplay apply`, optionally your own analysis fed both ways and KneadData.
 It reports sizes, times and the break-even number of analyses per month.
 
@@ -468,7 +531,9 @@ version and lists the DOI of each one (0.2.0:
 GitHub page gives the reference ([`CITATION.cff`](CITATION.cff)). Please also cite the tools it runs: Trimmomatic
 ([Bolger et al., 2014](https://doi.org/10.1093/bioinformatics/btu170)), bowtie2
 ([Langmead & Salzberg, 2012](https://doi.org/10.1038/nmeth.1923)) and, for the compatible mode,
-KneadData (bioBakery).
+KneadData (bioBakery); for long reads minimap2
+([Li, 2018](https://doi.org/10.1093/bioinformatics/bty191)) and chopper
+([De Coster & Rademakers, 2023](https://doi.org/10.1093/bioinformatics/btad311)).
 
 ## Licence
 
