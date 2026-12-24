@@ -123,8 +123,8 @@ if [ -n "$LR" ]; then
     [ -z "$SHORT_OPTS_SET" ] || die "not for long reads:$SHORT_OPTS_SET"
     [ "$NAMES_SET" -eq 1 ] || NAMES=raw
     if [ "$LR" = ont ]; then MINLEN_LR=${MINLEN_LR:-1000}; MINQ_LR=${MINQ_LR:-10}; else MINLEN_LR=${MINLEN_LR:-0}; MINQ_LR=${MINQ_LR:-0}; fi
-    [[ $MINLEN_LR =~ ^[0-9]+$ ]] || die "--min-length must be a whole number"
-    [[ $MINQ_LR =~ ^[0-9]+([.][0-9]+)?$ ]] || die "--min-quality must be a number"
+    [[ $MINLEN_LR =~ ^(0|[1-9][0-9]*)$ ]] || die "--min-length must be a whole number"
+    [[ $MINQ_LR =~ ^(0|[1-9][0-9]*)([.][0-9]+)?$ ]] || die "--min-quality must be a number"
     command -v minimap2 >/dev/null || die "minimap2 not found in PATH"
 else
     [ -z "$MINLEN_LR$MINQ_LR$MM2_OPTS" ] || die "--min-length, --min-quality and --minimap2-options need --ont or --hifi"
