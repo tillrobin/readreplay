@@ -115,6 +115,17 @@ void mb_screened(mbuild_t *B, int is_host) {
     mb_bit(B, 0);
 }
 
+/* A section that would hold zeros only is not written, so nothing is stored before the first other
+ * value; the zeros of the n reads before it are filled in then. */
+static inline void push_trim(buf_t *b, int *any, uint64_t n, uint32_t v) {
+    if (!*any) {
+        if (!v) return;
+        *any = 1;
+        for (uint64_t i = 0; i < n; i++) buf_byte(b, 0);
+    }
+    enc_trim(b, v);
+}
+
 void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint32_t l1,
              const block_t *b2, const rec_t *r2, uint32_t o2, uint32_t l2) {
     const block_t *b[2] = { b1, b2 };
@@ -124,10 +135,8 @@ void mb_keep(mbuild_t *B, const block_t *b1, const rec_t *r1, uint32_t o1, uint3
     for (int m = 0; m < (b2 ? 2 : 1); m++) {
         if ((uint64_t)o[m] + l[m] > r[m]->sl) die("internal: trimmed read exceeds raw read");
         uint32_t t3 = r[m]->sl - o[m] - l[m];
-        enc_trim(&B->t5[m], o[m]);
-        enc_trim(&B->t3[m], t3);
-        if (o[m]) B->any5[m] = 1;
-        if (t3) B->any3[m] = 1;
+        push_trim(&B->t5[m], &B->any5[m], B->n_kept, o[m]);
+        push_trim(&B->t3[m], &B->any3[m], B->n_kept, t3);
         if (o[m] || t3) B->n_trimmed[m]++;
         B->dseq[m] = rr_crc(B->dseq[m], b[m]->d + r[m]->s + o[m], l[m]);
         B->dqual[m] = rr_crc(B->dqual[m], b[m]->d + r[m]->q + o[m], l[m]);
@@ -166,7 +175,10 @@ static size_t deflate_as(uint8_t *out, size_t cap, const uint8_t *raw, size_t ra
  * than level 9 with the default strategy (never more than about 2 % larger for one mask) and took
  * about 40 times less time, which matters for large samples (level 9 needed up to 40 s per mask).
  * Small sections, which include the text sections, also try level 9. Every variant is an ordinary
- * zlib stream, so all versions of readreplay read the result. */
+ * zlib stream, so all versions of readreplay read the result.
+ * The few cases in which level 9 stays ahead (3 to 10 % of the reads trimmed) have no cheap remedy: on
+ * synthetic sections levels 1 to 6, default or filtered, were 7 to 50 % larger than level 9 there, and
+ * level 9 itself takes 1 to 4 s per 4 million reads and section. */
 #define SMALL_SECTION (256u << 10)
 static void add_section(buf_t *table, buf_t *data, uint32_t id, const uint8_t *raw, size_t raw_len, uint32_t *nsec) {
     static const struct { int level, strategy, small_only; } var[] = {
