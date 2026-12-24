@@ -11,7 +11,7 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#define RR_VERSION "0.3.0-dev"
+#define RR_VERSION "0.3.0"
 #define RR_FORMAT_VERSION 1u
 
 /* ---------------- util.c ---------------- */

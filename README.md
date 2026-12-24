@@ -75,7 +75,7 @@ from Bioconda: bowtie2 and Trimmomatic for Illumina reads, minimap2 and chopper 
 ```bash
 conda create -n readreplay -c conda-forge -c bioconda bowtie2 trimmomatic minimap2 chopper pigz python
 conda activate readreplay
-v=v0.2.0
+v=v0.3.0
 curl -L --remote-name-all https://github.com/tillrobin/readreplay/releases/download/$v/readreplay-$v-linux-x86_64.tar.gz{,.sha256}
 sha256sum -c readreplay-$v-linux-x86_64.tar.gz.sha256
 tar xzf readreplay-$v-linux-x86_64.tar.gz
@@ -314,11 +314,11 @@ mouse3,run1/fastq_pass/barcode03,,ont
 mouse4,mouse4.hifi_reads.fastq.gz,,hifi
 ```
 
-The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic,
-from 0.3.0 also minimap2 and chopper. The image set by default is still 0.2.0, for read pairs only.
-For single-end and long reads, build one with `docker build -f containers/Dockerfile -t readreplay:dev .`
-and add `--container readreplay:dev`. With `-profile conda`, these tools come from Bioconda and
-readreplay must be in `PATH` (see [Installation](#installation)).
+The default container image, `ghcr.io/tillrobin/readreplay:0.3.0`, contains readreplay and all tools it
+runs. To use an image of your own, build it with
+`docker build -f containers/Dockerfile -t readreplay:0.3.0 .` and add `--container readreplay:0.3.0`.
+With `-profile conda`, the tools come from Bioconda and readreplay itself must be in `PATH` (see
+[Installation](#installation)).
 
 ## Compatibility with KneadData
 

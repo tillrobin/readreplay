@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.3.0)
+## 0.3.0 (2026-12-31)
 
 New: single-end reads, Nanopore and PacBio HiFi reads; faster `apply`, `verify` and `derive`.
 
