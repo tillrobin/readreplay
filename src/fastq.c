@@ -455,7 +455,7 @@ static void *reader_main(void *arg) {
 }
 
 /* ---------------- folders as input ---------------- */
-static int is_fastq_name(const char *n) {
+int is_fastq_name(const char *n) {
     static const char *ext[] = { ".fastq", ".fq", ".fastq.gz", ".fq.gz" };
     size_t l = strlen(n);
     if (n[0] == '.') return 0;                                   /* hidden files */

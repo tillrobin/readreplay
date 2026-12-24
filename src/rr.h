@@ -115,6 +115,7 @@ void pairs_close(pairs_t *P);
 /* name core: first token without a trailing #0/1, #0/2, /1 or /2 */
 size_t name_core_len(const char *h, size_t tl);
 const char *rr_inflate_impl(void);           /* library that decompresses the reads: "zlib" or "ISA-L" */
+int is_fastq_name(const char *name);         /* .fastq, .fq, .fastq.gz, .fq.gz; not hidden */
 int single_open_check(const char *spec);    /* 1 if spec names regular files only */
 
 /* ---------------- SAM records (cmd_fromsam.c) ---------------- */
@@ -216,8 +217,11 @@ void mb_screened(mbuild_t *B, int is_host);
 void rrsum_encode(const rrsum_t *S, uint8_t out[RRSUM_BYTES]);
 /* apply.c: compare raw file count and sizes with the mask record (spec2 NULL for single-end) */
 void size_check(const mask_t *M, const char *spec1, const char *spec2);
-/* util.c: dies if out is one of the files in spec */
+/* util.c: these die if out is one of the files in spec (or would be a new FASTQ file in a folder in it), if two
+ * of n outputs are the same file, or if path exists but is no regular file */
 void refuse_input_as_output(const char *out, const char *spec);
+void refuse_same_output(const char *const *out, int n);
+void check_mask_output(const char *path);
 
 char *rawfiles_tsv(pairs_t *P, int with_md5);
 char *build_meta(const char *method, int argc, char **argv, const char *user_meta_path);

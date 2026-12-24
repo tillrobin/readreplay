@@ -157,8 +157,13 @@ int cmd_from_sam(int argc, char **argv) {
     char *metatxt = build_meta("from-sam", argc, argv, meta);
 
     const char *outs[5] = { out, stats, emit, e1, e2 };
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 5; i++) {
         for (int k = optind; k < argc; k++) refuse_input_as_output(outs[i], argv[k]);
+        refuse_input_as_output(outs[i], meta);
+    }
+    refuse_same_output(outs, 5);
+    if (e1 && !strcmp(e1, "-") && !strcmp(e2, "-")) die("-1 and -2 cannot both be stdout; use --emit for interleaved pairs");
+    check_mask_output(out);
     writer_t W;
     writer_open(&W, emit, e1, e2, names, emit || e1);
     mbuild_t B;

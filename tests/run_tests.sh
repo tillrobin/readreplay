@@ -268,7 +268,7 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     paste - - - - < xt2.fq | shuf --random-source=<(yes) | tr '\t' '\n' > xt2_shuf.fq
     expect_fail "join-trimmed rejects trimmed reads out of order" "out of order|not among" readreplay join-trimmed -q -o /dev/null "$R1" "$R2" xt1_shuf.fq xt2_shuf.fq
     awk -F'\t' 'BEGIN{OFS="\t"} !done && $1 ~ /#Q\/1$/ {$10=substr($10,2); $11=substr($11,2); done=1} {print}' x_join.sam > x_bad.sam
-    expect_fail "from-sam rejects a #Q read that is not full length" "full-length" readreplay from-sam -q -o /dev/null "$R1" "$R2" x_bad.sam
+    expect_fail "from-sam rejects a #Q read that is not full length" "full-length" readreplay from-sam -q -o x_bad.rrm "$R1" "$R2" x_bad.sam
     if [ -x "${RR_OLD:-}" ]; then
         "$RR_OLD" apply -q -1 xo1.fq -2 xo2.fq s.rrm "$R1" "$R2" && cmp -s xo1.fq a1.fq && cmp -s xo2.fq a2.fq \
             && ok "an older readreplay ($("$RR_OLD" version | awk '{print $2}')) reads the new masks: same clean reads" \
@@ -692,6 +692,31 @@ fi
 same "...and raw R1 is untouched" own/r1.gz sample_L001_R1.fastq.gz
 same "...and raw R2 is untouched" own/r2.gz sample_L001_R2.fastq.gz
 same "...and the mask is untouched" own/s.rrm own/keep.rrm
+
+# ---------- outputs that would destroy each other, an input or a device ----------
+MSG="two outputs are the same file"
+mkdir -p col; ln -sf . col/here
+expect_fail "apply: -o and --stats in one file are refused" "$MSG" readreplay apply -q -o col/a.fq --stats col/a.fq - star.fq
+expect_fail "apply: -1 and -2 in one file are refused, also as different paths" "$MSG" readreplay apply -q -1 col/a.fq -2 col/here/a.fq - "$R1" "$R2"
+expect_fail "apply: -1 and -2 both on stdout are refused" "cannot both be stdout" readreplay apply -q -1 - -2 - - "$R1" "$R2"
+expect_fail "derive: mask and --stats in one file are refused" "$MSG" readreplay derive -q -o col/a.rrm --stats col/a.rrm star.fq star.fq
+expect_fail "from-sam: mask and --emit in one file are refused" "$MSG" readreplay from-sam --single -q -o col/a.rrm --emit col/a.rrm star.fq star.sam
+expect_fail "join-trimmed: -o and --stats in one file are refused" "$MSG" readreplay join-trimmed --single -q -o col/a.fq --stats col/a.fq star.fq own.fq
+[ "$(ls col)" = here ] && ok "...before anything is written" || bad "refused outputs were created: $(ls col)"
+expect_ok "...but both mates may go to /dev/null" readreplay apply -q -1 /dev/null -2 /dev/null - "$R1" "$R2"
+echo '{"a": 1}' > col/meta.json; cp col/meta.json col/meta.keep
+expect_fail "derive: a mask onto its --meta file is refused" "one of the input files" readreplay derive -q -o col/meta.json --meta col/meta.json star.fq star.fq
+same "...and the --meta file is untouched" col/meta.json col/meta.keep
+mkfifo col/pipe
+expect_fail "derive: a mask instead of a pipe or device is refused" "not a regular file" readreplay derive -q -o col/pipe star.fq star.fq
+expect_fail "derive: a folder as mask is refused" "not a regular file" readreplay derive -q -o col star.fq star.fq
+[ -p col/pipe ] && ok "...and the pipe is still one" || bad "the pipe was replaced"
+mkdir -p col/raw; cp star.fq col/raw/a.fastq
+expect_fail "apply: a new FASTQ file in the input folder is refused (it would be read as input)" "in the input folder" readreplay apply -q -o col/raw/new.fastq - col/raw
+expect_fail "from-sam: --emit into the input folder is refused" "in the input folder" readreplay from-sam --single -q -o col/b.rrm --emit col/raw/new.fastq col/raw star.sam
+[ "$(ls col/raw)" = a.fastq ] && ok "...and nothing is written there" || bad "files written to the input folder: $(ls col/raw)"
+readreplay derive -q -o col/raw.rrm col/raw star.fq
+expect_ok "...with a mask it is allowed: the mask names the raw files" readreplay apply -q -o col/raw/new.fastq col/raw.rrm col/raw
 
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

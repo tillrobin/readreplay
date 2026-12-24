@@ -240,6 +240,8 @@ static int run(int argc, char **argv, int verify) {
     rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
 
     const char *outs[4] = { stats, o0, o1, o2 };
+    refuse_same_output(outs, 4);
+    if (o1 && !strcmp(o1, "-") && !strcmp(o2, "-")) die("-1 and -2 cannot both be stdout; use -o for interleaved pairs");
     for (int i = 0; i < 4; i++) {
         refuse_input_as_output(outs[i], spec1);
         refuse_input_as_output(outs[i], spec2);
