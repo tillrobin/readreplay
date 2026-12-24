@@ -116,7 +116,9 @@ int cmd_from_sam(int argc, char **argv) {
         "  SAM (default stdin): single-end alignment, made with --reorder, of the interleaved trimmed pairs,\n"
         "  as written by 'readreplay join-trimmed': pairs the trimmer removed follow at full length, named\n"
         "  name#Q/1, name#Q/2. When every raw pair is in the SAM, the mask also records the 'dehosted' set\n"
-        "  (host removed, untrimmed); --no-dehosted leaves it out.";
+        "  (host removed, untrimmed); --no-dehosted leaves it out. With --single the SAM holds one record per\n"
+        "  read (bowtie2, or minimap2 -a --secondary=no; its supplementary records are skipped).\n"
+        "  --names: read names of the emitted reads, as in 'readreplay apply'.";
     const char *out = NULL, *emit = NULL, *e1 = NULL, *e2 = NULL, *meta = NULL, *stats = NULL;
     int names = NAMES_KNEADDATA, want_md5 = 1, quiet = 0, dh = 1, single = 0, c;
     while ((c = getopt_long(argc, argv, "o:1:2:qh", lo, NULL)) != -1) {

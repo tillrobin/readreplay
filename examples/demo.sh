@@ -4,7 +4,7 @@
 # usage: bash examples/demo.sh [WORKDIR]      (default: ./readreplay-demo)
 #
 # Needs readreplay, readreplay-clean, bowtie2(-build), Trimmomatic and python3 in PATH,
-# e.g. the conda environment from the README. Runs in about a minute on 2 threads.
+# e.g. the conda environment from the README. Runs in well under a minute on 2 threads.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)

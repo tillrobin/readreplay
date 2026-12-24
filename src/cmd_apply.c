@@ -170,7 +170,8 @@ static int run(int argc, char **argv, int verify) {
     int names = NAMES_KNEADDATA, trim = 1, sizechk = 1, want_md5 = verify, quiet = 0, set = SET_CLEAN, c;
     const char *usage = verify
         ? "usage: readreplay verify [--no-size-check] [--stats FILE] [-q] MASK R1 R2   (single-end: MASK READS)\n"
-          "  checks the clean set and, if recorded, the dehosted set in one pass."
+          "  checks the clean set and, if recorded, the dehosted set in one pass, and the MD5 of the raw files.\n"
+          "  R1, R2, READS: a file, files joined by ';', or one folder: the files the mask records, in that order"
         : "usage: readreplay apply [-o OUT | -1 OUT1 -2 OUT2] [--reads clean|dehosted] [--no-trim]\n"
           "                        [--names kneaddata|plain|core|raw] [--md5] [--no-size-check] [--stats FILE] [-q] MASK R1 R2\n"
           "       readreplay apply [-o OUT] [options] MASK READS   (single-end mask; MASK '-' passes reads unchanged)\n"
@@ -180,8 +181,8 @@ static int run(int argc, char **argv, int verify) {
           "  --no-trim         the clean pairs at full length (without the pairs the trimmer removed)\n"
           "  --names           read names: kneaddata name#0/1 (default), plain name/1, core name,\n"
           "                    raw = the raw header line unchanged, comments included (e.g. ONT runid=...)\n"
-          "  R1, R2, READS     a file, files joined by ';', or a folder: the files the mask records, in that order\n"
-          "  MASK '-' passes all pairs unchanged (renaming/interleaving only).";
+          "  R1, R2, READS     a file, files joined by ';', or one folder: the files the mask records, in that order\n"
+          "  MASK '-' passes all pairs or reads unchanged (renaming/interleaving only).";
     while ((c = getopt_long(argc, argv, verify ? "qh" : "o:1:2:qh", lo, NULL)) != -1) {
         switch (c) {
             case 'o': o0 = optarg; break;

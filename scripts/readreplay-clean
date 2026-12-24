@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# readreplay-clean: KneadData-compatible read cleaning (Trimmomatic + bowtie2 host removal,
-# "strict" pair mode) that writes a readreplay mask instead of cleaned FASTQ files.
+# readreplay-clean: read cleaning that writes a readreplay mask instead of cleaned FASTQ files.
+#   Illumina pairs or single-end reads: as KneadData (Trimmomatic, bowtie2; pairs in "strict" mode)
+#   Nanopore, PacBio HiFi (--ont, --hifi): chopper read filter, host removal with minimap2 as Hostile
 # Everything streams through named pipes; no intermediate read files are written.
-# Optionally the cleaned pairs are emitted at the same time (e.g. straight into a profiler).
+# Optionally the cleaned reads are emitted at the same time (e.g. straight into a profiler).
 set -euo pipefail
 
 VERSION=0.3.0-dev
@@ -10,7 +11,7 @@ PROG=readreplay-clean
 
 usage() {
     cat <<EOF
-$PROG $VERSION - clean read pairs like KneadData, store only a readreplay mask
+$PROG $VERSION - clean reads (Illumina as KneadData; Nanopore, PacBio HiFi), store only a readreplay mask
 
 usage: $PROG -1 R1 -2 R2 -x HOST_INDEX -o SAMPLE.rrm [options]
        $PROG -U READS -x HOST_INDEX -o SAMPLE.rrm [options]      (single-end)
@@ -19,8 +20,9 @@ usage: $PROG -1 R1 -2 R2 -x HOST_INDEX -o SAMPLE.rrm [options]
 required:
   -1 FILE[;FILE...]    raw R1 (fastq or fastq.gz; several lanes joined with ';')
   -2 FILE[;FILE...]    raw R2, same order as R1
-  -U FILE[;FILE...]    single-end reads instead of -1/-2 (KneadData single-end mode)
-                       Every input may also be a folder: its FASTQ files in natural order.
+  -U FILE[;FILE...]    single-end reads instead of -1/-2 (KneadData single-end mode), or long reads.
+                       Long reads: also a folder, read as its FASTQ files in natural order
+                       (Illumina reads: a folder only together with --trimmomatic-options)
   -x PREFIX            bowtie2 index of the host (and any other contaminant) genome;
                        for long reads a minimap2 index (.mmi) or FASTA of the host
   -o FILE              mask to write (convention: .rrm)
@@ -30,30 +32,32 @@ long reads (Nanopore, PacBio HiFi; each read is kept or removed whole, nothing i
                        read order), then host removal as Hostile does it: minimap2 -a --secondary=no
                        with an index built with 'minimap2 -x map-ont -d host.mmi host.fa'; a read is
                        removed when its primary alignment is mapped
-  --hifi               no read filter; host removal with minimap2 -x map-hifi (index built with
+  --hifi               no read filter by default; host removal with minimap2 -x map-hifi (index built with
                        'minimap2 -x map-hifi -d host.mmi host.fa'), same criterion
-  --min-length N       long reads: minimum length (--ont default 1000; 0 = no length filter)
-  --min-quality Q      long reads: minimum mean read quality (--ont default 10; 0 = none)
+  --min-length N       long reads: minimum length (default --ont 1000, --hifi 0; 0 = no length filter)
+  --min-quality Q      long reads: minimum mean read quality (default --ont 10, --hifi 0; 0 = none)
   --minimap2-options "..."  further minimap2 options (default none)
-  --chopper CMD        command to run chopper (default 'chopper')
+  --chopper CMD        command to run chopper (default 'chopper'; not run when both limits are 0)
 
 optional:
-  -t N                 threads for Trimmomatic and bowtie2 (default 4)
-  --emit FILE          also write cleaned pairs, interleaved ('-' = stdout)
+  -t N                 threads for Trimmomatic and bowtie2, or minimap2 (default 4)
+  --emit FILE          also write the cleaned reads, pairs interleaved ('-' = stdout)
   --emit1 F --emit2 F  also write cleaned pairs to two files or named pipes (paired only)
   --names STYLE        read names of emitted reads: kneaddata (default), plain, core, raw
                        (long reads: default raw, the header line as in the raw file)
   --no-dehosted        do not record the 'dehosted' set (host removed, untrimmed). By default the
-                       pairs the trimmer removes are aligned at full length in the same bowtie2 run,
-                       so that 'readreplay apply --reads dehosted' can later write every non-host
-                       pair untrimmed; this option saves that extra alignment work.
+                       reads that trimming or filtering removes are aligned at full length in the same
+                       bowtie2 or minimap2 run, so that 'readreplay apply --reads dehosted' can later
+                       write every non-host read untrimmed; this option saves that extra alignment.
+  Illumina reads only:
   --sequencer-source S adapter set as in KneadData: NexteraPE (default), TruSeq2, TruSeq3, none
   --adapters FILE      adapter FASTA (default: from the Trimmomatic installation)
   --trimmomatic-options "..."  replace the KneadData default trimming steps entirely
   --bowtie2-options "..."      default "--very-sensitive-local" (KneadData default)
   --trimmomatic CMD    command to run Trimmomatic (default: 'trimmomatic' or java -jar \$TRIMMOMATIC_JAR)
+  all reads:
   --stats FILE         JSON summary (default: stderr)
-  --log-dir DIR        keep Trimmomatic and bowtie2 logs here (default: next to the mask)
+  --log-dir DIR        keep the logs of the tools here (default: next to the mask)
   --tmpdir DIR         where the named pipes are created (default: \$TMPDIR or /tmp)
   -h, --help           this help
   -V, --version        print the version
@@ -272,7 +276,7 @@ EOF
 fi
 
 # ---------------- streaming run ----------------
-# Five processes connected by named pipes. Each runs in the background with a known PID; a
+# Five processes (four for long reads without a read filter) connected by named pipes. Each runs in the background with a known PID; a
 # supervisor loop stops all of them as soon as one fails, so a failing step can never leave
 # the others blocked on a pipe.
 mkfifo "$W/raw1" "$W/raw2" "$W/trim1" "$W/trim2" "$W/inter" "$W/sam"

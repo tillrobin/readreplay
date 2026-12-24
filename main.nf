@@ -3,13 +3,15 @@
  * readreplay pipeline
  *   --mode clean  : cleaning per sample, writes masks (default)
  *                   Illumina paired or single-end: KneadData-compatible trimming + bowtie2 host removal
- *                   Nanopore / PacBio HiFi: readreplay-clean --ont / --hifi (chopper, minimap2 as Hostile)
+ *                   Nanopore / PacBio HiFi: readreplay-clean --ont / --hifi (chopper for ont, minimap2 as Hostile)
  *   --mode derive : masks from existing cleaned reads (e.g. KneadData, Hostile, chopper output), then verified
  * Samplesheet (CSV with header):
  *   clean : sample,fastq_1,fastq_2[,platform]       (several rows per sample = several lanes or chunks)
- *   derive: sample,fastq_1,fastq_2,clean_1,clean_2  (one row per sample; several raw files in fastq_* joined by ';')
+ *   derive: sample,fastq_1,fastq_2,clean_1,clean_2[,platform]  (one row per sample; several raw files in fastq_*
+ *           joined by ';')
  *   fastq_2 (and clean_2) empty = single reads. platform: illumina (default), ont or hifi; ont and hifi need an
- *   empty fastq_2. fastq_1 may also be a folder (e.g. Nanopore fastq_pass/barcode01): its FASTQ files in natural order.
+ *   empty fastq_2. Long reads: fastq_1 may also be one folder per sample (e.g. Nanopore fastq_pass/barcode01), read
+ *   as its FASTQ files in natural order.
  */
 nextflow.enable.dsl = 2
 
@@ -45,13 +47,16 @@ def helpMessage() {
     --trimmomatic_options   replace the KneadData default trimming steps
     --bowtie2_options       [${params.bowtie2_options}]
     Long reads (platform ont or hifi):
-    --host_fasta   host genome (FASTA); the minimap2 index for each preset is built once
+    --host_fasta   host genome (FASTA); the minimap2 index for each preset is built once and kept in
+                   --host_mmi_dir [<outdir>/host_index]
     --host_mmi_ont / --host_mmi_hifi   ready minimap2 indexes instead (minimap2 -x map-ont|map-hifi -d)
-    --long_min_length / --long_min_quality   chopper limits (default: ont 1000 / 10, hifi none)
+    --long_min_length / --long_min_quality   read filter (chopper; default: ont 1000 / 10, hifi none)
     --minimap2_options   further minimap2 options
-    Both:
+    All reads:
     --dehosted     record the 'dehosted' read set (host removed, untrimmed or unfiltered) [${params.dehosted}]
     --verify       re-check every mask against the raw reads after writing [${params.verify}]
+    --name_style   mode derive: token | kneaddata, as readreplay derive --name-style [${params.name_style}]
+    --container    container image [${params.container}]
     """.stripIndent()
 }
 

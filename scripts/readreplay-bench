@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # readreplay-bench: measure readreplay on your own server and your own samples.
 #
-# For one sample (raw R1/R2) it measures
+# For one paired-end sample (raw R1/R2; no single-end or long reads) it measures
 #   1. the first run (readreplay-clean: trimming + host removal, writes the mask),
 #   2. the cost of getting the cleaned reads back: decompressing stored gzipped cleaned reads
 #      versus readreplay apply (raw reads + mask),
@@ -11,12 +11,12 @@
 # reads would be cheaper than replaying them (with storage and CPU prices you can set).
 set -euo pipefail
 
-VERSION=0.2.0
+VERSION=0.3.0-dev
 PROG=readreplay-bench
 
 usage() {
     cat <<EOF
-$PROG $VERSION - benchmark readreplay on your own data
+$PROG $VERSION - benchmark readreplay on your own data (paired-end reads)
 
 usage: $PROG -1 R1 -2 R2 -x HOST_INDEX -o OUTDIR [options]
 
@@ -41,7 +41,7 @@ optional:
   -h, --help           this help
   -V, --version        print the version
 
-Results: OUTDIR/results.tsv (one value per line) and a summary on stdout.
+Results: OUTDIR/results.tsv (one value per line), timings.tsv, and a summary on stdout and in summary.txt.
 Timings are wall-clock and CPU (user + system) seconds of the whole command, children included.
 EOF
 }

@@ -106,7 +106,7 @@ int cmd_derive(int argc, char **argv) {
         "usage: readreplay derive -o MASK [--name-style token|kneaddata] [--meta JSON] [--no-md5]\n"
         "                         [--stats FILE] [-q] RAW1 RAW2 CLEAN1 CLEAN2\n"
         "       readreplay derive -o MASK [options] RAW CLEAN   (single-end)\n"
-        "  CLEAN1/CLEAN2: cleaned pairs in any order; reads may be trimmed at either end.\n"
+        "  CLEAN1/CLEAN2, CLEAN: cleaned reads in any order; reads may be trimmed at either end, not split.\n"
         "  Each input: a file, files joined by ';', or a folder (its FASTQ files in natural order,\n"
         "  run_2 before run_10). Long reads (e.g. Nanopore, PacBio) work as single-end reads.\n"
         "  --name-style kneaddata: raw headers contained spaces that KneadData turned into '.'";

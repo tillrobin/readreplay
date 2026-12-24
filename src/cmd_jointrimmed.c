@@ -20,7 +20,8 @@ int cmd_join_trimmed(int argc, char **argv) {
         "usage: readreplay join-trimmed [-o OUT] [--stats FILE] [-q] RAW1 RAW2 TRIM1 TRIM2\n"
         "       readreplay join-trimmed --single [-o OUT] [--stats FILE] [-q] RAW TRIM\n"
         "  interleaves the trimmed pairs and, at full length and named name#Q/1, name#Q/2, the raw pairs\n"
-        "  the trimmer removed, in raw order (OUT default stdout; used by readreplay-clean).";
+        "  the trimmer removed, in raw order (OUT default stdout; used by readreplay-clean). With --single: the\n"
+        "  same for single reads, trimmed or filtered (name#Q/1).";
     const char *out = NULL, *stats = NULL;
     int quiet = 0, single = 0, c;
     while ((c = getopt_long(argc, argv, "o:qh", lo, NULL)) != -1) {
