@@ -209,7 +209,8 @@ readreplay-clean ... --no-dehosted          # Nextflow: --dehosted false
 
 `readreplay apply --no-trim` then still gives the cleaned pairs at full length, without the pairs
 that failed trimming. Masks from readreplay 0.1, from `derive` or made with `--no-dehosted` offer
-the cleaned reads only. Times and sizes were measured with readreplay 0.2.0, 16 threads on an exclusive node, two runs each:
+the cleaned reads only. Times and sizes were measured with readreplay 0.2.0 (16 threads, exclusive
+node, two runs each):
 [`dehosted_overhead.tsv`](docs/benchmarks/dehosted_overhead.tsv),
 [`dehosted_checks.tsv`](docs/benchmarks/dehosted_checks.tsv),
 [`dehosted_gz_sizes.tsv`](docs/benchmarks/dehosted_gz_sizes.tsv).
@@ -403,8 +404,7 @@ three repeats in rotating order; wall-clock / CPU time:
 
 Compared with the stored files, the wall-clock time changed by -4.2 to +1.2 %, no more than the 1.5
 to 5.9 % between repeats: `apply` streams in parallel and supplies reads faster than MetaPhlAn
-consumes them
-([`metaphlan_overhead.tsv`](docs/benchmarks/metaphlan_overhead.tsv)). On shared nodes the same
+consumes them ([`metaphlan_overhead.tsv`](docs/benchmarks/metaphlan_overhead.tsv)). On shared nodes the same
 comparison varied by up to 20 % between ways and 70 % between repeats, so measure on an idle
 machine.
 
@@ -419,8 +419,9 @@ three runs; runs ordered by the share of pairs kept.*
 ### Cost: when would keeping the cleaned reads pay off?
 
 Keeping cleaned reads costs storage every month. It saves money only if reading the stored files
-takes less CPU time than replaying them, and only if that happens often enough. With AWS list prices (us-east-1, on-demand, December 2026: [S3 Standard](https://aws.amazon.com/s3/pricing/)
-USD 0.023 per GB-month; [EC2 c7i.4xlarge](https://aws.amazon.com/ec2/pricing/on-demand/), USD 0.0446
+takes less CPU time than replaying them, and only if that happens often enough. With AWS list
+prices (us-east-1, on-demand, December 2026: [S3 Standard](https://aws.amazon.com/s3/pricing/) USD 0.023
+per GB-month; [EC2 c7i.4xlarge](https://aws.amazon.com/ec2/pricing/on-demand/), USD 0.0446
 per vCPU-hour), the break-even point per sample is
 
 ```
