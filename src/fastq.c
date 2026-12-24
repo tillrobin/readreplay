@@ -313,9 +313,8 @@ static void list_put(buf_t *o, const char *dir, const char *name) {
 
 /* A ';' list of files in which each folder is replaced by the FASTQ files in it (.fastq, .fq, with or
  * without .gz; not subfolders) in natural order, so run_2 comes before run_10. With names (the raw
- * files a mask records for this mate, in order), the list must be one folder, which then stands for
- * exactly those files: files added to the folder later do not matter, and the order is the recorded
- * one. Returns a new string; a list without folders comes back unchanged. */
+ * files a mask records for this mate, in order), folders stand for exactly those files: files added
+ * to a folder later do not matter, and the order is the recorded one. Returns a new string; a list without folders comes back unchanged. */
 char *spec_expand(const char *spec, char *const *names, int nnames) {
     buf_t o = { 0 };
     char *s = xstrdup(spec), *save = NULL;
@@ -327,13 +326,44 @@ char *spec_expand(const char *spec, char *const *names, int nnames) {
     }
     free(s);
     if (ndir && names) {
-        if (nent != 1) die("give either one folder or the list of files, not both (%s)", spec);
         if (!nnames) die("the mask records no raw files for this input; give the files instead of the folder %s", spec);
         for (int i = 0; i < nnames; i++) {
             if (!*names[i] || strchr(names[i], '/')) die("mask records an unusable raw file name: '%s'", names[i]);
             for (int j = 0; j < i; j++)
                 if (!strcmp(names[i], names[j]))
                     die("the mask records two raw files named %s (from different folders); give the files instead of the folder", names[i]);
+        }
+        if (nent != 1) {
+            /* several folders (or folders and files): go through the entries in the order given; a file
+             * stands for the next recorded file, a folder for the recorded files that follow and are in it */
+            int i = 0;
+            s = xstrdup(spec);
+            save = NULL;
+            for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save)) {
+                if (!*f) continue;
+                if (!is_dir(f)) {
+                    if (o.n) buf_byte(&o, ';');
+                    buf_put(&o, f, strlen(f));
+                    i++;
+                    continue;
+                }
+                const int i0 = i;
+                for (; i < nnames; i++) {
+                    size_t pl = strlen(f) + strlen(names[i]) + 2;
+                    char *p = xmalloc(pl);
+                    snprintf(p, pl, "%s/%s", f, names[i]);
+                    const int there = !access(p, F_OK);
+                    free(p);
+                    if (!there) break;
+                    list_put(&o, f, names[i]);
+                }
+                if (i == i0 && i < nnames) die("folder %s does not contain the next raw file the mask records (%s)", f, names[i]);
+                if (i == i0) die("folder %s: no recorded raw file is left for it", f);
+            }
+            free(s);
+            if (i < nnames) die("raw file %s recorded in the mask is not in the folders and files given", names[i]);
+            buf_byte(&o, 0);
+            return (char *)o.d;
         }
         char *d = xstrdup(spec);
         char *t = d + strlen(d);

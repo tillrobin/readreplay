@@ -21,8 +21,7 @@ required:
   -1 FILE[;FILE...]    raw R1 (fastq or fastq.gz; several lanes joined with ';')
   -2 FILE[;FILE...]    raw R2, same order as R1
   -U FILE[;FILE...]    single-end reads instead of -1/-2 (KneadData single-end mode), or long reads.
-                       Long reads: also a folder, read as its FASTQ files in natural order
-                       (Illumina reads: a folder only together with --trimmomatic-options)
+                       Every input may also be a folder: its FASTQ files in natural order
   -x PREFIX            bowtie2 index of the host (and any other contaminant) genome;
                        for long reads a minimap2 index (.mmi) or FASTA of the host
   -o FILE              mask to write (convention: .rrm)
@@ -172,7 +171,11 @@ RR_VERSION=$(readreplay version | awk '{print $2}')
 # adapters and trimming steps (KneadData 0.12 defaults)
 first_read_length() {   # length of the first sequence in a (gzipped) FASTQ
     local n
-    n=$( (gzip -cdf -- "$1" 2>/dev/null || true) | head -n 2 | tail -n 1 | tr -d '\r\n' | wc -c)
+    if [ -d "$1" ]; then    # folder: let readreplay find its first FASTQ file (natural order)
+        n=$( (readreplay apply -q --names raw -o - - "$1" 2>/dev/null || true) | head -n 2 | tail -n 1 | tr -d '\r\n' | wc -c)
+    else
+        n=$( (gzip -cdf -- "$1" 2>/dev/null || true) | head -n 2 | tail -n 1 | tr -d '\r\n' | wc -c)
+    fi
     [ "$n" -gt 0 ] || die "cannot read the first read of $1"
     echo "$n"
 }

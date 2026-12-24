@@ -34,7 +34,7 @@ and long reads are refused by 0.2.0 and older.
 - Folders as input: a raw or cleaned input may be a folder, read as its FASTQ files (`.fastq`, `.fq`,
   with or without `.gz`) in natural order (`chunk_2` before `chunk_10`). For `apply` and `verify` a
   folder stands for the files the mask records, in their order; files added later are ignored,
-  missing ones are reported. Folder plus files for one input is refused.
+  missing ones are reported. Several folders, or folders and files, can be joined by `;`.
 - `apply --names raw`: the raw header line unchanged, comments included (e.g. ONT `runid=`).
 - Real data: on five Nanopore runs and one PacBio HiFi run of mouse gut (public), cleaned and
   host-free reads identical to chopper + Hostile 2.0.2 (Nanopore) and minimap2 + samtools (HiFi);
@@ -47,7 +47,7 @@ and long reads are refused by 0.2.0 and older.
 ### Nextflow pipeline
 
 - Single-end and long reads: samplesheet column `platform` (`illumina` default, `ont`, `hifi`), empty
-  `fastq_2` = single reads, `fastq_1` may be a folder for long reads. `--mode derive` and the
+  `fastq_2` = single reads, `fastq_1` may be a folder. `--mode derive` and the
   verification handle single reads.
 - Long reads run `readreplay-clean --ont/--hifi`; the minimap2 host index is built once per preset
   from `--host_fasta`, or given as `--host_mmi_ont`/`--host_mmi_hifi`.

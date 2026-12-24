@@ -227,8 +227,8 @@ readreplay apply --names raw -o cleaned.fastq barcode01.rrm fastq_pass/barcode01
   are kept or removed whole, never trimmed.
 - **Host removal** as in Hostile: `minimap2 -a --secondary=no`, and a read is removed if its primary
   alignment is mapped. `--hifi` adds `-x map-hifi`; `--minimap2-options` passes further options.
-- **Folders** are read in natural order (`run_2` before `run_10`). `apply` and `verify` take one
-  folder and use only the files the mask records. After a run on several folders, list the files.
+- **Folders** (also for Illumina reads, R1 and R2 in separate folders) are read in natural order
+  (`run_2` before `run_10`). `apply` and `verify` use only the files the mask records.
 - **Names.** `--names raw` keeps the whole header line, including Nanopore's `runid=`. Without it,
   `apply` writes KneadData-style names for long reads too.
 - **`--no-dehosted`** saves time when many reads fail the filter: otherwise those are aligned as
@@ -278,9 +278,9 @@ writing (`--verify false` to skip). `--mode derive` with the columns `clean_1,cl
 from existing cleaned reads; `--dehosted false` leaves out the host-free record.
 
 Single-end and long reads in the same samplesheet: leave `fastq_2` empty for single reads, and add
-a column `platform` (`illumina`, the default, `ont` or `hifi`). For long reads, `fastq_1` may also be
-one folder per sample, such as `fastq_pass/barcode01`. Long reads need the host genome as `--host_fasta` (the
-minimap2 index for each preset is built once) or ready indexes as `--host_mmi_ont`/`--host_mmi_hifi`:
+a column `platform` (`illumina`, the default, `ont` or `hifi`). `fastq_1` may also be a folder, such
+as `fastq_pass/barcode01`. Long reads need the host genome as `--host_fasta` (the minimap2 index for
+each preset is built once) or ready indexes as `--host_mmi_ont`/`--host_mmi_hifi`:
 
 ```csv
 sample,fastq_1,fastq_2,platform

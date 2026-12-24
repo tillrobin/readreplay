@@ -10,8 +10,8 @@
  *   derive: sample,fastq_1,fastq_2,clean_1,clean_2[,platform]  (one row per sample; several raw files in fastq_*
  *           joined by ';')
  *   fastq_2 (and clean_2) empty = single reads. platform: illumina (default), ont or hifi; ont and hifi need an
- *   empty fastq_2. Long reads: fastq_1 may also be one folder per sample (e.g. Nanopore fastq_pass/barcode01), read
- *   as its FASTQ files in natural order.
+ *   empty fastq_2. A FASTQ column may also name a folder (e.g. Nanopore fastq_pass/barcode01), read as its FASTQ
+ *   files in natural order.
  */
 nextflow.enable.dsl = 2
 

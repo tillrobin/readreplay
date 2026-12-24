@@ -81,6 +81,10 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     expect_ok "readreplay-clean (KneadData defaults)" readreplay-clean -1 "$R1" -2 "$R2" -x host -o s.rrm -t 2 \
         --emit1 e1.fq --emit2 e2.fq --stats s.json
     expect_ok "apply reproduces emitted reads" readreplay apply -q -1 a1.fq -2 a2.fq s.rrm "$R1" "$R2"
+    mkdir -p ill1 ill2; cp sample_L00[12]_R1.fastq.gz ill1/; cp sample_L00[12]_R2.fastq.gz ill2/
+    expect_ok "folders with Illumina lanes: readreplay-clean -1 DIR -2 DIR" readreplay-clean -1 ill1 -2 ill2 -x host -o ill.rrm -t 2 --emit1 ill_1.fq --emit2 ill_2.fq
+    readreplay apply -q -1 ill_a1.fq -2 ill_a2.fq s.rrm "$R1" "$R2"
+    same "folders with Illumina lanes == list of files" ill_1.fq ill_a1.fq
     same "apply R1 == first-run R1" a1.fq e1.fq
     same "apply R2 == first-run R2" a2.fq e2.fq
     readreplay apply -q s.rrm "$R1" "$R2" > inter.fq
@@ -397,7 +401,17 @@ rm -f lr/raw/chunk_99.fastq.gz
 mv lr/raw/chunk_7.fastq.gz lr/chunk_7.moved
 expect_fail "long reads: a recorded file missing from the folder is reported" "chunk_7" readreplay apply -q -o lr_x.fq lr.rrm lr/raw
 mv lr/chunk_7.moved lr/raw/chunk_7.fastq.gz
-expect_fail "folder plus files for one input is refused" "either one folder" readreplay apply -q -o lr_x.fq lr.rrm "lr/raw;lr/raw/chunk_0.fastq.gz"
+# several folders, folders and files mixed: resolved with the names the mask records
+mkdir -p mf/a mf/b mf/c
+i=0; for f in lr/raw/chunk_*.fastq.gz; do i=$((i + 1)); case $((i % 3)) in 0) cp "$f" mf/a/ ;; 1) cp "$f" mf/b/ ;; *) cp "$f" mf/c/ ;; esac; done
+expect_ok "several folders: derive" readreplay derive -q -o mf.rrm "mf/b;mf/a;mf/c" lr/clean.fq
+expect_ok "several folders: verify" readreplay verify -q mf.rrm "mf/b;mf/a;mf/c"
+cp mf/a/$(ls mf/a | head -n 1) mf/b/zz_later.fastq.gz
+expect_ok "several folders: a file added later is ignored" readreplay verify -q mf.rrm "mf/b;mf/a;mf/c"
+MFA=$(ls -v mf/a | sed 's|^|mf/a/|' | paste -sd ';')
+expect_ok "folders and files mixed: verify" readreplay verify -q mf.rrm "mf/b;$MFA;mf/c"
+expect_fail "several folders in another order are refused" "does not contain the next raw file" readreplay verify -q mf.rrm "mf/a;mf/b;mf/c"
+expect_fail "several folders: a folder too few is reported" "is not in the folders and files given" readreplay verify -q mf.rrm "mf/b;mf/a"
 expect_fail "a folder without FASTQ files is refused" "no FASTQ files" readreplay derive -q -o x.rrm lr/empty lr/clean.fq
 
 # ---------- long reads: first run (readreplay-clean --ont / --hifi: chopper, minimap2 as Hostile) ----------
