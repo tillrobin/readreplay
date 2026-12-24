@@ -252,8 +252,13 @@ PIDS=()
 cleanup() {
     local p
     for p in "${PIDS[@]:-}"; do [ -n "$p" ] && killtree "$p"; done
+    # give stopped steps a moment (2 s at most), so that none writes after the clean-up
+    for p in "${PIDS[@]:-}"; do
+        [ -n "$p" ] || continue
+        for _ in {1..20}; do kill -0 "$p" 2>/dev/null || break; sleep 0.1; done
+    done
     rm -rf -- "$W"
-    rm -f -- "$STAGE"
+    rm -f -- "$STAGE" "$STAGE".tmp*     # .tmpPID: a mask that from-sam was still writing
 }
 trap cleanup EXIT
 trap 'die "interrupted"' INT TERM

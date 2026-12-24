@@ -608,8 +608,16 @@ void reader_start(reader_t *R, const char *spec_in, int mate, int want_md5) {
 block_t *reader_next(reader_t *R) { return q_get(&R->full); }
 void reader_release(reader_t *R, block_t *b) { q_put(&R->empty, b); }
 void reader_join(reader_t *R) {
-    if (R->started) pthread_join(R->th, NULL);
+    if (!R->started) return;
+    pthread_join(R->th, NULL);
     R->started = 0;
+    /* free the blocks that came back; one the caller still holds stays valid */
+    while (R->empty.cnt) {
+        block_t *b = q_get(&R->empty);
+        free(b->d);
+        free(b->r);
+        free(b);
+    }
 }
 
 /* ---------------- names and pairs ---------------- */
