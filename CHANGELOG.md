@@ -2,8 +2,11 @@
 
 ## Unreleased (0.3.0)
 
-The mask format version stays 1. Masks of read pairs are still read by 0.2.0; masks of single-end
-and long reads are refused by 0.2.0 and older.
+New: single-end reads, Nanopore and PacBio HiFi reads; faster `apply`, `verify` and `derive`.
+
+Upgrading: existing masks stay valid and commands for read pairs do not change. The mask format
+version stays 1. Masks of read pairs can still be read by 0.2.x; masks of single-end and long reads
+are refused by 0.2.x and older.
 
 ### Single-end reads
 
@@ -71,8 +74,9 @@ and long reads are refused by 0.2.0 and older.
   prefetched. Masks and error checks are unchanged.
 - Reading: 1 MB blocks, reused in order and allocated once; block size and read-ahead can be set at
   compile time (`RR_BLOCK_KB`, `RR_QN`). The MD5 of the raw files runs in a thread of its own.
-- Optional faster decompression at build time: `make ISAL=DIR` (Intel ISA-L) or `make ZLIB=DIR` (e.g.
-  zlib-ng in compatibility mode). zlib remains the default.
+- Faster decompression with Intel ISA-L in the release binary and the container. A build from source
+  uses zlib by default; `make ISAL=DIR` takes ISA-L, `make ZLIB=DIR` another zlib (e.g. zlib-ng in
+  compatibility mode).
 - Effect on real data (public runs; EPYC 7702P, exclusive node, local SSD, static builds, mean of 3;
   "before" is the state without these changes; output identical, masks readable by 0.2.0):
 
@@ -98,15 +102,12 @@ and long reads are refused by 0.2.0 and older.
   sides (up to 0.04 % in our runs).
 - Tests: damaged gzip input, named pipes written in turns, `derive` with shuffled, duplicated, missing
   and altered reads, several folders, Nextflow stub runs.
-- KneadData 0.12.4: the test suite now also runs KneadData on raw Casava 1.8 headers; the output
-  equals `readreplay-clean`, read names included (KneadData 0.12.0 could not pair such headers; fixed
-  in 0.12.1). CI uses KneadData 0.12.4. README: compatibility section updated.
-- `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free set,
-  refusal of a changed raw file); runs in CI and is part of the release archive.
 - `docs/format.md`: the coding of the trim values, missing until now, is described; the rule for
   optional sections is stated exactly (bit 15 of the id).
-- README: single-end and long reads; gravlax and Cerberus under related work.
-- Help texts cover single-end and long reads.
+- README: single-end and long reads; mask sizes and replay cost of the 24 public runs measured again
+  with 0.3.0 (zlib and ISA-L). The example that fed HUMAnN from two named pipes could hang and was
+  replaced.
+- Help texts cover single-end and long reads and explain all options.
 
 ## 0.2.1 (2026-12-24)
 
@@ -115,7 +116,12 @@ and long reads are refused by 0.2.0 and older.
   -o`/`--emit` onto a raw file, and `apply -o` onto the mask emptied, replaced or deleted that input
   file. All versions up to 0.2.0 are affected; runs with separate output files are not.
 - Fixed: a crafted mask with false counts could read or write outside memory; it is refused.
-- The fixes are also part of 0.3.0.
+- `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
+  set, refusal of a changed raw file); runs in CI and is part of the release archive.
+- README: gravlax and Cerberus under related work.
+- KneadData 0.12.4: the test suite now also runs KneadData on raw Casava 1.8 headers; the
+  output equals `readreplay-clean`, read names included (KneadData 0.12.0 could not pair such
+  headers; fixed in 0.12.1). CI uses KneadData 0.12.4. README: compatibility section updated.
 
 ## 0.2.0 (2026-12-18)
 
