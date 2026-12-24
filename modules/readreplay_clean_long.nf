@@ -32,25 +32,25 @@ process READREPLAY_CLEAN_LONG {
 }
 
 process MINIMAP2_INDEX {
-    // host index for long reads, built once per preset (map-ont, map-hifi) from --host_fasta
+    // host index for long reads, built once per genome (name and size) and preset (map-ont, map-hifi) from --host_fasta
     tag "${preset}"
     label 'process_medium'
     storeDir params.host_mmi_dir ?: "${params.outdir}/host_index"
 
     input:
-    tuple val(preset), path(fasta)
+    tuple val(preset), val(genome), path(fasta)
 
     output:
-    tuple val(preset), path("host.${preset}.mmi"), emit: mmi
+    tuple val(preset), path("${genome}.${preset}.mmi"), emit: mmi
 
     script:
     """
-    minimap2 -t ${task.cpus} -x ${preset} -d host.${preset}.mmi.tmp '${fasta}'
-    mv host.${preset}.mmi.tmp host.${preset}.mmi
+    minimap2 -t ${task.cpus} -x ${preset} -d index.tmp '${fasta}'
+    mv index.tmp '${genome}.${preset}.mmi'
     """
 
     stub:
     """
-    touch host.${preset}.mmi
+    touch '${genome}.${preset}.mmi'
     """
 }

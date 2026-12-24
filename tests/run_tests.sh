@@ -521,5 +521,25 @@ expect_fail "from-sam: a record without SEQ and QUAL is still refused" "no base 
 { samline 'r1#0/1' '' '*'; } > star_y.sam
 expect_fail "from-sam: an empty SEQ for a read that has bases is refused" "not an unmodified substring" readreplay from-sam --single -q -o x.rrm star.fq star_y.sam
 
+# ---------- Nextflow samplesheet and host index (stub run; needs nextflow) ----------
+if command -v nextflow >/dev/null; then
+    mkdir -p nf/a nf/b
+    printf '@r1\nACGT\n+\nIIII\n' | tee nf/a/x_0.fastq > nf/b/y_0.fastq
+    printf '>h\nACGTACGT\n' > nf/genomeA.fa; printf '>h\nACGTACGTACGT\n' > nf/genomeB.fa
+    printf 'sample,fastq_1,fastq_2,platform\nlr,%s,,ont\n' "$W/nf/a" > nf/one.csv
+    printf 'sample,fastq_1,fastq_2,platform\nlr,%s,,ont\nlr,%s,,ont\n' "$W/nf/a" "$W/nf/b" > nf/two.csv
+    printf 'process { withLabel: process_high { cpus = 1; memory = 500.MB }\n withLabel: process_medium { cpus = 1; memory = 500.MB }\n withLabel: process_low { cpus = 1; memory = 500.MB } }\n' > nf/local.config
+    nfrun() { ( cd nf && nextflow run "$ROOT/main.nf" -c local.config -stub-run --outdir res "$@" ); }
+    expect_ok "Nextflow stub: long reads, host genome A" nfrun --input one.csv --host_fasta "$W/nf/genomeA.fa"
+    expect_ok "Nextflow stub: same outdir, host genome B" nfrun --input one.csv --host_fasta "$W/nf/genomeB.fa"
+    [ "$(find nf/res/host_index -name 'genome[AB].*.map-ont.mmi' | wc -l)" -eq 2 ] \
+        && ok "Nextflow: another host genome gets its own stored index" || bad "Nextflow: stored host index reused for another genome"
+    if nfrun --input two.csv --host_fasta "$W/nf/genomeA.fa" > nf/two.log 2>&1; then bad "Nextflow: two folders for one sample are accepted"
+    elif grep -q "one folder or a list of files" nf/two.log; then ok "Nextflow: two folders for one sample are refused before anything runs"
+    else bad "Nextflow: two folders for one sample (unexpected message)"; fi
+else
+    skip "nextflow not installed: samplesheet and host index tests"
+fi
+
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

@@ -98,6 +98,14 @@ workflow {
           rs.collectMany { row -> laneFiles(row.clean_1) }, rs.collectMany { row -> laneFiles(row.clean_2) } ]
     }
 
+    // a mask stands for one folder or for a list of files (readreplay apply/verify), so refuse mixtures before anything runs
+    bySample.each { s ->
+        [s[1], s[2]].each { fs ->
+            if (fs.size() > 1 && fs.any { f -> f.isDirectory() })
+                error "sample ${s[0].id}: raw reads must be either one folder or a list of files; put the files into one folder or list them"
+        }
+    }
+
     def masks
     def stats
     if (params.mode == 'clean') {
@@ -121,7 +129,8 @@ workflow {
             def mmi = channel.fromList(need.findAll { p -> given[p] }.collect { p -> [ p, file(given[p], checkIfExists: true) ] })
             if (build) {
                 def fa = file(params.host_fasta, checkIfExists: true)
-                MINIMAP2_INDEX(channel.fromList(build.collect { p -> [ preset(p), fa ] }))
+                // the stored index is reused by later runs, so its name says which genome it was built from
+                MINIMAP2_INDEX(channel.fromList(build.collect { p -> [ preset(p), "${fa.baseName}.${fa.size()}", fa ] }))
                 mmi = mmi.mix(MINIMAP2_INDEX.out.mmi.map { pre, f -> [ pre == 'map-ont' ? 'ont' : 'hifi', f ] })
             }
             def ls = channel.fromList(long_.collect { s -> [ s[0].platform, s[0], s[1] ] })
