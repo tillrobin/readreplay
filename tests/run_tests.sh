@@ -44,6 +44,15 @@ zcat sample_L001_R1.fastq.gz sample_L002_R1.fastq.gz > plain_R1.fq
 zcat sample_L001_R2.fastq.gz sample_L002_R2.fastq.gz | sed 's/$/\r/' > crlf_R2.fq
 cat sample_L001_R1.fastq.gz sample_L002_R1.fastq.gz > multi_R1.fq.gz       # two gzip members
 expect_ok "plain + CRLF + multi-member gzip inputs" readreplay apply -q -o all2.fq - multi_R1.fq.gz crlf_R2.fq
+# a consumer that needs the end of R1 before it reads the rest of R2 (as bowtie2 -1/-2 on two pipes)
+mkdir -p inorder; mkfifo inorder/p1 inorder/p2
+for m in 1 2; do gzip -cd sample_L001_R$m.fastq.gz | head -n 400 | gzip > inorder/r$m.gz; done
+readreplay apply -q -1 inorder/b1 -2 inorder/b2 - inorder/r1.gz inorder/r2.gz
+( timeout 25 cat inorder/p1 > inorder/a1; timeout 25 cat inorder/p2 > inorder/a2 ) & rd=$!
+if timeout 20 readreplay apply -q -1 inorder/p1 -2 inorder/p2 - inorder/r1.gz inorder/r2.gz; then
+    wait $rd; { [ -s inorder/b1 ] && cmp -s inorder/b1 inorder/a1 && cmp -s inorder/b2 inorder/a2; } \
+        && ok "two named pipes: each is closed as soon as it has been read" || bad "two named pipes read one after the other: content"
+else kill $rd 2> /dev/null; bad "two named pipes read one after the other: hangs"; fi
 same "mixed input formats give identical stream" all.fq all2.fq
 
 if [ "$HAVE_PIPE" -eq 1 ]; then

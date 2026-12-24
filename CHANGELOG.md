@@ -6,6 +6,9 @@
   through a link. Before, `apply -o`/`-1`/`-2` onto a raw file, `derive -o` and `readreplay-clean
   -o`/`--emit` onto a raw file, and `apply -o` onto the mask emptied, replaced or deleted that input
   file. All versions up to 0.2.0 are affected; runs with separate output files are not.
+- Fixed: `apply -1 PIPE1 -2 PIPE2` hung at the end when the reading program (e.g. bowtie2 `-1`/`-2`)
+  needs the end of one pipe before it reads the rest of the other. Each pipe is now closed as soon as
+  it is read.
 - Fixed: a crafted mask with false counts could read or write outside memory; it is refused.
 - `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
   set, refusal of a changed raw file); runs in CI and is part of the release archive.

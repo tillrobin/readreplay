@@ -133,9 +133,9 @@ void writer_pair(writer_t *W, const block_t *b1, const rec_t *r1, uint32_t o1, u
 /* A named pipe we opened O_RDWR: wait until the consumer has read everything we wrote (data
  * left in the pipe would be lost when our descriptor, also a read end, is closed), close, and
  * if nothing was written make sure a consumer that has not opened its end yet still sees EOF. */
-static void fifo_drain(out_t *o) {
+static int fifo_unread(out_t *o) {
     int left;
-    while (ioctl(fileno(o->f), FIONREAD, &left) == 0 && left > 0) usleep(10000);
+    return ioctl(fileno(o->f), FIONREAD, &left) == 0 && left > 0;
 }
 
 static void fifo_close(out_t *o) {
@@ -150,15 +150,21 @@ void writer_close(writer_t *W) {
     if (!W->active) return;
     o_flush(&W->o1);
     if (W->split) o_flush(&W->o2);
-    if (W->o1.named_fifo) fifo_drain(&W->o1);
-    if (W->split && W->o2.named_fifo) fifo_drain(&W->o2);
-    if (W->o1.named_fifo) {
-        fifo_close(&W->o1);
-        W->f1 = NULL;
-    }
-    if (W->split && W->o2.named_fifo) {
-        fifo_close(&W->o2);
-        W->f2 = NULL;
+    /* Close each pipe as soon as it has been read: a consumer that reads both in step (bowtie2) needs
+     * the end of one before it reads the rest of the other. */
+    int p1 = W->o1.named_fifo, p2 = W->split && W->o2.named_fifo;
+    while (p1 || p2) {
+        if (p1 && !fifo_unread(&W->o1)) {
+            fifo_close(&W->o1);
+            W->f1 = NULL;
+            p1 = 0;
+        }
+        if (p2 && !fifo_unread(&W->o2)) {
+            fifo_close(&W->o2);
+            W->f2 = NULL;
+            p2 = 0;
+        }
+        if (p1 || p2) usleep(10000);
     }
     if (!W->f1) {
         /* closed above */
