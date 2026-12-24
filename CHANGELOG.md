@@ -9,6 +9,8 @@
 - Fixed: `apply -1 PIPE1 -2 PIPE2` hung at the end when the reading program (e.g. bowtie2 `-1`/`-2`)
   needs the end of one pipe before it reads the rest of the other. Each pipe is now closed as soon as
   it is read.
+- Fixed: a command writing into a named pipe could hang at the end if no read was written (e.g. no
+  read survived), in about 1 run of 50.
 - Fixed: a crafted mask with false counts could read or write outside memory; it is refused.
 - `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
   set, refusal of a changed raw file); runs in CI and is part of the release archive.

@@ -53,6 +53,14 @@ if timeout 20 readreplay apply -q -1 inorder/p1 -2 inorder/p2 - inorder/r1.gz in
     wait $rd; { [ -s inorder/b1 ] && cmp -s inorder/b1 inorder/a1 && cmp -s inorder/b2 inorder/a2; } \
         && ok "two named pipes: each is closed as soon as it has been read" || bad "two named pipes read one after the other: content"
 else kill $rd 2> /dev/null; bad "two named pipes read one after the other: hangs"; fi
+# nothing to write into a named pipe that the consumer has already opened: must end, every time
+mkfifo inorder/e; : > inorder/empty1.fq; : > inorder/empty2.fq; hang=0
+for _ in $(seq 1 40); do
+    timeout 10 cat inorder/e > /dev/null & rd=$!
+    timeout 5 readreplay apply -q -o inorder/e - inorder/empty1.fq inorder/empty2.fq || hang=$((hang + 1))
+    wait $rd
+done
+[ "$hang" -eq 0 ] && ok "no reads into a named pipe: ends (40 runs)" || bad "no reads into a named pipe: $hang of 40 runs hung or failed"
 same "mixed input formats give identical stream" all.fq all2.fq
 
 if [ "$HAVE_PIPE" -eq 1 ]; then

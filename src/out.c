@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -139,11 +140,20 @@ static int fifo_unread(out_t *o) {
 }
 
 static void fifo_close(out_t *o) {
+    /* Nothing written: a consumer that opens the pipe only later must still see its end. So keep a
+     * write end (opened while we still hold the read end: never blocks), give up the read end, and wait
+     * until a reader has the pipe open; that reader sees the end when the write end is closed. Opening
+     * the write end after closing would wait for ever if the consumer has already come and gone. */
+    int wfd = -1;
+    if (o->written == 0 && o->path) wfd = open(o->path, O_WRONLY | O_NONBLOCK);
     if (fclose(o->f)) die("write error on close: %s", strerror(errno));
-    if (o->written == 0 && o->path) {
-        int fd = open(o->path, O_WRONLY);   /* blocks until a reader has opened the pipe */
-        if (fd >= 0) close(fd);
+    if (wfd < 0) return;
+    for (;;) {
+        struct pollfd p = { .fd = wfd, .events = POLLOUT };
+        if (poll(&p, 1, 0) < 0 || !(p.revents & POLLERR)) break;     /* POLLERR: no reader yet */
+        usleep(10000);
     }
+    close(wfd);
 }
 
 void writer_close(writer_t *W) {
