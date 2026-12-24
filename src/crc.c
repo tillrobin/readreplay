@@ -184,6 +184,11 @@ uint32_t rr_crc32_table(uint32_t crc, const void *data, size_t n) {
 #include <zlib.h>
 /* selftest: compare rr_crc32 (both variants) with zlib's crc32 on many buffers; exit 0 if all agree */
 int cmd_selftest(int argc, char **argv) {
+    const char *usage = "usage: readreplay selftest\n  compares the built-in CRC-32 with zlib's on 20,000 buffers; exit code 0 if all agree";
+    if (argc > 1) {
+        if (argc == 2 && (!strcmp(argv[1], "-h") || !strcmp(argv[1], "--help"))) { puts(usage); return 0; }
+        die("%s", usage);
+    }
     enum { N = 1 << 16 };
     unsigned char *buf = xmalloc(N);
     uint64_t s = 0x9E3779B97F4A7C15ull;

@@ -42,6 +42,9 @@ expect_ok "apply - (pass-through, two lanes)" readreplay apply -q -o all.fq - "$
 
 # ---------- checksums and gzip input ----------
 expect_ok "selftest: CRC-32 (accelerated and table) == zlib" readreplay selftest
+expect_ok "selftest --help" readreplay selftest --help
+grep -q '^usage' last.out && ! grep -q 'selftest ok' last.out && ok "...shows the help, not the test" || bad "selftest --help ran the test"
+expect_fail "selftest refuses arguments" "usage" readreplay selftest x
 python3 - <<'PYEOF'
 import gzip, struct, zlib
 d = open("sample_L001_R1.fastq.gz", "rb").read()
@@ -294,7 +297,7 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
     paste - - - - < xt2.fq | shuf --random-source=<(yes) | tr '\t' '\n' > xt2_shuf.fq
     expect_fail "join-trimmed rejects trimmed reads out of order" "out of order|not among" readreplay join-trimmed -q -o /dev/null "$R1" "$R2" xt1_shuf.fq xt2_shuf.fq
     awk -F'\t' 'BEGIN{OFS="\t"} !done && $1 ~ /#Q\/1$/ {$10=substr($10,2); $11=substr($11,2); done=1} {print}' x_join.sam > x_bad.sam
-    expect_fail "from-sam rejects a #Q read that is not full length" "full-length" readreplay from-sam -q -o /dev/null "$R1" "$R2" x_bad.sam
+    expect_fail "from-sam rejects a #Q read that is not full length" "full-length" readreplay from-sam -q -o x_bad.rrm "$R1" "$R2" x_bad.sam
     if [ -x "${RR_OLD:-}" ]; then
         "$RR_OLD" apply -q -1 xo1.fq -2 xo2.fq s.rrm "$R1" "$R2" && cmp -s xo1.fq a1.fq && cmp -s xo2.fq a2.fq \
             && ok "an older readreplay ($("$RR_OLD" version | awk '{print $2}')) reads the new masks: same clean reads" \
@@ -456,6 +459,31 @@ PYEOF
     expect_fail "failing Trimmomatic stops the run instead of hanging" "failed: trimmomatic" \
         timeout 120 readreplay-clean -1 "$R1" -2 "$R2" -x host -o z.rrm -t 2 --trimmomatic-options "NOSUCHSTEP:1 MINLEN:50"
     [ ! -e z.rrm ] && ok "no mask left behind after a failure" || bad "mask left behind after a failure"
+    # a run that fails in the last checks leaves neither a mask nor emitted reads, and keeps those of an earlier run
+    printf '#!/bin/bash\n[ "$1" = -version ] && { echo 0; exit 0; }\njava -Xmx500m -jar "%s" "$@" 2>&1 | sed "s/^Input Read Pairs: /&9/"\n' \
+        "${TRIMMOMATIC_JAR:-}" > badtrim; chmod +x badtrim
+    if [ -n "${TRIMMOMATIC_JAR:-}" ]; then
+        echo earlier > bt_2.fq
+        expect_fail "a run that fails in the last checks" "Trimmomatic read 9" readreplay-clean -1 "$R1" -2 "$R2" -x host -o bt.rrm -t 2 \
+            --trimmomatic ./badtrim --adapters "$(find "$(dirname "$TRIMMOMATIC_JAR")/adapters" /usr/share/trimmomatic -name NexteraPE-PE.fa 2> /dev/null | head -1)" \
+            --emit1 bt_1.fq --emit2 bt_2.fq
+        [ "$(find . -maxdepth 1 \( -name 'bt.rrm*' -o -name 'bt_*' \))" = ./bt_2.fq ] && [ "$(cat bt_2.fq)" = earlier ] \
+            && ok "...leaves no mask and no emitted reads, and an earlier file as it was" || bad "failed run left: $(ls bt.rrm* bt_*)"
+    fi
+    ln -sf lk_target.fq lk.fq
+    readreplay-clean -1 "$R1" -2 "$R2" -x host -o lk.rrm -t 2 --emit lk.fq 2> /dev/null
+    [ -L lk.fq ] && [ -s lk_target.fq ] && ok "--emit to a link writes the file it points to" || bad "--emit replaced a link"
+    MSG="two outputs are the same file"
+    expect_fail "readreplay-clean: mask and --stats in one file are refused" "$MSG" readreplay-clean -1 "$R1" -2 "$R2" -x host -o co.rrm --stats ./co.rrm
+    expect_fail "readreplay-clean: --emit1 and --emit2 in one file are refused" "$MSG" readreplay-clean -1 "$R1" -2 "$R2" -x host -o co.rrm --emit1 co.fq --emit2 co.fq
+    expect_fail "readreplay-clean: --stats onto a log is refused" "$MSG" readreplay-clean -1 "$R1" -2 "$R2" -x host -o co.rrm --stats co.bowtie2.log
+    expect_fail "readreplay-clean: a folder as mask is refused" "not a regular file" readreplay-clean -1 "$R1" -2 "$R2" -x host -o .
+    cp host.1.bt2 host.1.keep; cp star_ad.fa star_ad.keep 2> /dev/null || { echo '>a' > star_ad.fa; echo ACGTACGT >> star_ad.fa; cp star_ad.fa star_ad.keep; }
+    expect_fail "readreplay-clean: --stats onto the index is refused" "one of the input files" readreplay-clean -1 "$R1" -2 "$R2" -x host -o co.rrm --stats host.1.bt2
+    expect_fail "readreplay-clean: -o onto the adapter file is refused" "one of the input files" readreplay-clean -1 "$R1" -2 "$R2" -x host -o star_ad.fa --adapters star_ad.fa
+    cmp -s host.1.bt2 host.1.keep && cmp -s star_ad.fa star_ad.keep && ok "...and both are untouched" || bad "index or adapter file changed"
+    expect_fail "readreplay-clean: --emit into the input folder is refused" "in the input folder" readreplay-clean -1 ill1 -2 ill2 -x host -o co.rrm --emit ill1/clean.fastq
+    expect_fail "--chopper without --ont/--hifi is refused" "need --ont or --hifi" readreplay-clean -U "${L1[0]:-$R1}" -x host -o co.rrm --chopper chopper
     readreplay-clean -1 "$R1" -2 "$R2" -x host -o so.rrm -t 2 --emit - 2> /dev/null > so.fq
     same "--emit - (stdout) == interleaved apply" so.fq inter.fq
     expect_fail "bowtie2 options that break the contract are refused" "must not" \
@@ -614,15 +642,20 @@ PYEOF
     # interrupted run: the steps downstream of the stopped one see the end of their input and may finish normally
     printf '#!/bin/bash\n[ "$1" = --version ] && { echo "chopper 0"; exit 0; }\nexec sleep 30\n' > slowchop; chmod +x slowchop
     rm -f lrc_int.rrm
-    readreplay-clean --ont --chopper ./slowchop -U lrc/ont -x lrc.ont.mmi -o lrc_int.rrm -t 2 2> lrc_int.err & ip=$!
+    readreplay-clean --ont --chopper ./slowchop -U lrc/ont -x lrc.ont.mmi -o lrc_int.rrm --emit lrc_int.fq -t 2 2> lrc_int.err & ip=$!
     sleep 3; kill -TERM "$ip"; wait "$ip"; rc=$?; sleep 0.5
-    [ "$rc" -ne 0 ] && [ -z "$(ls lrc_int.rrm* 2> /dev/null)" ] && ok "an interrupted run leaves no mask" \
-        || bad "interrupted run (rc=$rc) left: $(ls lrc_int.rrm* 2> /dev/null)"
+    [ "$rc" -ne 0 ] && [ -z "$(ls lrc_int.rrm* lrc_int.fq* 2> /dev/null)" ] && ok "an interrupted run leaves no mask and no emitted reads" \
+        || bad "interrupted run (rc=$rc) left: $(ls lrc_int.rrm* lrc_int.fq* 2> /dev/null)"
+    printf '#!/bin/bash\n[ "$1" = --version ] && { echo "chopper 0"; exit 0; }\nchopper "$@" 2> >(sed "s/^Kept /&9/" >&2)\n' > badchop; chmod +x badchop
+    expect_fail "--ont: a run that fails in the last checks" "chopper kept 9" readreplay-clean --ont --chopper ./badchop -U lrc/ont -x lrc.ont.mmi \
+        -o lrc_bad.rrm --emit lrc_bad.fq -t 2
+    [ -z "$(ls lrc_bad.rrm* lrc_bad.fq* 2> /dev/null)" ] && ok "...leaves no mask and no emitted reads" || bad "failed run left: $(ls lrc_bad.*)"
     expect_ok "readreplay-clean --hifi" readreplay-clean --hifi -U lrc/hifi -x lrc.hifi.mmi -o lrc_h.rrm -t 2 --emit lrc_h_e.fq
     zcat lrc/hifi/run_0.fastq.gz lrc/hifi/run_1.fastq.gz lrc/hifi/run_2.fastq.gz lrc/hifi/run_3.fastq.gz \
         | minimap2 -a --secondary=no -x map-hifi -t 2 lrc.hifi.mmi - 2> /dev/null | samtools view -f 4 - | samtools fastq - 2> /dev/null > lrc_h_ref.fq
     [ -s lrc_h_ref.fq ] && [ "$(fqset lrc_h_ref.fq | md5sum)" = "$(fqset lrc_h_e.fq | md5sum)" ] \
         && ok "--hifi == minimap2 -x map-hifi | unmapped reads (no read filter)" || bad "--hifi differs from minimap2 + unmapped reads"
+    [ ! -e lrc_h.chopper.log ] && ok "--hifi: no log of the chopper that did not run" || bad "--hifi: empty chopper log"
     readreplay info lrc_h.rrm | grep -q '"filtering": null' && ok "--hifi: mask records no read filter" || bad "--hifi: filter recorded"
     expect_fail "--ont needs -U" "needs the reads as -U" readreplay-clean --ont -1 lrc/ont -2 lrc/hifi -x lrc.ont.mmi -o x.rrm
     expect_fail "--ont refuses short-read options" "not for long reads" readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --bowtie2-options "--fast"
@@ -665,6 +698,17 @@ expect_ok "...and the mask verifies (clean and dehosted)" readreplay verify -q s
 expect_fail "from-sam: a record without SEQ and QUAL is still refused" "no base qualities" readreplay from-sam --single -q -o x.rrm star.fq star_x.sam
 { samline 'r1#0/1' '' '*'; } > star_y.sam
 expect_fail "from-sam: an empty SEQ for a read that has bases is refused" "not an unmodified substring" readreplay from-sam --single -q -o x.rrm star.fq star_y.sam
+
+# ---------- from-sam: RNA reads with U ----------
+printf '@u1\nACGU\n+\nIIIF\n@u2\nUUAC\n+\nFIII\n@u3\nUGCA\n+\nIIII\n' > rna.fq       # minimap2 writes U as T
+{ samline 'u1#0/1' ACGT IIIF; samline 'u2#Q/1' TTAC FIII; printf 'u3#Q/1\t16\tc\t1\t9\t4M\t*\t0\t0\tTGCA\tIIII\n'; } > rna.sam
+expect_ok "from-sam: raw reads with U, T in the SAM" readreplay from-sam --single -q --names raw --emit rna.em -o rna.rrm rna.fq rna.sam
+expect_ok "...and the mask verifies (clean and dehosted)" readreplay verify -q rna.rrm rna.fq
+[ "$(sed -n 2p rna.em)" = ACGU ] && ok "...and the reads keep their U" || bad "U changed in the cleaned reads"
+{ samline 'u1#0/1' ACGA IIIF; } > rna_x.sam
+expect_fail "from-sam: another difference in a read with U is still refused" "not an unmodified substring" readreplay from-sam --single -q -o x.rrm rna.fq rna_x.sam
+{ samline 'u1#0/1' ACGN IIIF; } > rna_n.sam
+expect_fail "from-sam: U written as N (bowtie2) is refused and the reason named" "contains U" readreplay from-sam --single -q -o x.rrm rna.fq rna_n.sam
 
 # ---------- an output that is one of the raw files must be refused before it is opened ----------
 cp star.fq own.fq; ln -sf own.fq own_link.fq
@@ -718,6 +762,31 @@ fi
 same "...and raw R1 is untouched" own/r1.gz sample_L001_R1.fastq.gz
 same "...and raw R2 is untouched" own/r2.gz sample_L001_R2.fastq.gz
 same "...and the mask is untouched" own/s.rrm own/keep.rrm
+
+# ---------- outputs that would destroy each other, an input or a device ----------
+MSG="two outputs are the same file"
+mkdir -p col; ln -sf . col/here
+expect_fail "apply: -o and --stats in one file are refused" "$MSG" readreplay apply -q -o col/a.fq --stats col/a.fq - star.fq
+expect_fail "apply: -1 and -2 in one file are refused, also as different paths" "$MSG" readreplay apply -q -1 col/a.fq -2 col/here/a.fq - "$R1" "$R2"
+expect_fail "apply: -1 and -2 both on stdout are refused" "cannot both be stdout" readreplay apply -q -1 - -2 - - "$R1" "$R2"
+expect_fail "derive: mask and --stats in one file are refused" "$MSG" readreplay derive -q -o col/a.rrm --stats col/a.rrm star.fq star.fq
+expect_fail "from-sam: mask and --emit in one file are refused" "$MSG" readreplay from-sam --single -q -o col/a.rrm --emit col/a.rrm star.fq star.sam
+expect_fail "join-trimmed: -o and --stats in one file are refused" "$MSG" readreplay join-trimmed --single -q -o col/a.fq --stats col/a.fq star.fq own.fq
+[ "$(ls col)" = here ] && ok "...before anything is written" || bad "refused outputs were created: $(ls col)"
+expect_ok "...but both mates may go to /dev/null" readreplay apply -q -1 /dev/null -2 /dev/null - "$R1" "$R2"
+echo '{"a": 1}' > col/meta.json; cp col/meta.json col/meta.keep
+expect_fail "derive: a mask onto its --meta file is refused" "one of the input files" readreplay derive -q -o col/meta.json --meta col/meta.json star.fq star.fq
+same "...and the --meta file is untouched" col/meta.json col/meta.keep
+mkfifo col/pipe
+expect_fail "derive: a mask instead of a pipe or device is refused" "not a regular file" readreplay derive -q -o col/pipe star.fq star.fq
+expect_fail "derive: a folder as mask is refused" "not a regular file" readreplay derive -q -o col star.fq star.fq
+[ -p col/pipe ] && ok "...and the pipe is still one" || bad "the pipe was replaced"
+mkdir -p col/raw; cp star.fq col/raw/a.fastq
+expect_fail "apply: a new FASTQ file in the input folder is refused (it would be read as input)" "in the input folder" readreplay apply -q -o col/raw/new.fastq - col/raw
+expect_fail "from-sam: --emit into the input folder is refused" "in the input folder" readreplay from-sam --single -q -o col/b.rrm --emit col/raw/new.fastq col/raw star.sam
+[ "$(ls col/raw)" = a.fastq ] && ok "...and nothing is written there" || bad "files written to the input folder: $(ls col/raw)"
+readreplay derive -q -o col/raw.rrm col/raw star.fq
+expect_ok "...with a mask it is allowed: the mask names the raw files" readreplay apply -q -o col/raw/new.fastq col/raw.rrm col/raw
 
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

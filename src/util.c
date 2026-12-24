@@ -126,12 +126,61 @@ void buf_free(buf_t *b) {
     memset(b, 0, sizeof *b);
 }
 
-/* An output that is one of the inputs (files or folders, also through a link) would be emptied when opened and deleted when the run then fails. */
+/* 1 if path is directly in the folder dir (path itself need not exist) */
+static int in_folder(const char *path, const char *dir) {
+    struct stat a, b;
+    char *d = xstrdup(path), *s = strrchr(d, '/');
+    if (s) s[s == d] = 0;                                    /* "/x" is in "/" */
+    const int r = !stat(s ? d : ".", &a) && !stat(dir, &b) && S_ISDIR(b.st_mode) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    free(d);
+    return r;
+}
+
+/* An output that is one of the inputs (files or folders, also through a link) would be emptied when opened and deleted
+ * when the run then fails; a new FASTQ file in an input folder would itself be read as input. */
 void refuse_input_as_output(const char *out, const char *spec) {
     struct stat so, si;
-    if (!out || !spec || !strcmp(out, "-") || stat(out, &so) || !S_ISREG(so.st_mode)) return;
+    if (!out || !spec || !strcmp(out, "-")) return;
+    if (stat(out, &so)) {
+        if (!is_fastq_name(base_name(out))) return;
+        char *s = xstrdup(spec), *save = NULL;
+        for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save))
+            if (in_folder(out, f)) die("output %s would be in the input folder %s and be read as input; write it elsewhere", out, f);
+        free(s);
+        return;
+    }
+    if (!S_ISREG(so.st_mode)) return;
     char *list = spec_expand(spec, NULL, 0), *save = NULL;
     for (char *f = strtok_r(list, ";", &save); f; f = strtok_r(NULL, ";", &save))
         if (!stat(f, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is one of the input files", out);
     free(list);
+}
+
+/* Two outputs in one file would destroy each other. Outputs that exist and are no regular files (/dev/null,
+ * pipes) and stdout are not checked; NULL = not given. */
+void refuse_same_output(const char *const *out, int n) {
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < i; j++) {
+            struct stat a, b;
+            if (!out[i] || !out[j] || !strcmp(out[i], "-") || !strcmp(out[j], "-")) continue;
+            const int ea = !stat(out[i], &a), eb = !stat(out[j], &b);
+            int same = 0;
+            if (ea && eb) {
+                same = S_ISREG(a.st_mode) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+            } else if (!ea && !eb && !strcmp(base_name(out[i]), base_name(out[j]))) {
+                char *d = xstrdup(out[j]), *s = strrchr(d, '/');
+                if (s) s[s == d] = 0;
+                same = in_folder(out[i], s ? d : ".");
+                free(d);
+            }
+            if (same) die("two outputs are the same file: %s", out[i]);
+        }
+    }
+}
+
+/* The mask is written next to its final name and renamed: that would replace a device or a pipe by a file
+ * (as root even /dev/null), and fail for a folder only after the whole run. */
+void check_mask_output(const char *path) {
+    struct stat st;
+    if (!stat(path, &st) && !S_ISREG(st.st_mode)) die("cannot write the mask to %s: not a regular file", path);
 }
