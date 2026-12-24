@@ -491,6 +491,8 @@ PYEOF
     expect_fail "--ont needs -U" "needs the reads as -U" readreplay-clean --ont -1 lrc/ont -2 lrc/hifi -x lrc.ont.mmi -o x.rrm
     expect_fail "--ont refuses short-read options" "not for long reads" readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --bowtie2-options "--fast"
     expect_fail "--min-length without --ont/--hifi is refused" "need --ont or --hifi" readreplay-clean -U lrc/ont -x lrc.ont.mmi -o x.rrm --min-length 5
+    expect_fail "--min-length with a leading zero is refused (not a JSON number)" "whole number" \
+        readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --min-length 0500
     expect_fail "minimap2 options that break the contract are refused" "must not contain" \
         readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --minimap2-options "-x sr"
     expect_fail "from-sam: secondary alignments are refused" "secondary" \
@@ -527,6 +529,13 @@ expect_ok "...and the mask verifies (clean and dehosted)" readreplay verify -q s
 expect_fail "from-sam: a record without SEQ and QUAL is still refused" "no base qualities" readreplay from-sam --single -q -o x.rrm star.fq star_x.sam
 { samline 'r1#0/1' '' '*'; } > star_y.sam
 expect_fail "from-sam: an empty SEQ for a read that has bases is refused" "not an unmodified substring" readreplay from-sam --single -q -o x.rrm star.fq star_y.sam
+
+# ---------- an output that is one of the raw files must be refused before it is opened ----------
+cp star.fq own.fq; ln -sf own.fq own_link.fq
+expect_fail "apply -o onto its raw input is refused" "one of the raw input files" readreplay apply -q --no-size-check -o own.fq star.rrm own.fq
+expect_fail "...also through a link and with mask '-'" "one of the raw input files" readreplay apply -q -o own_link.fq - own.fq
+expect_fail "from-sam --emit onto its raw input is refused" "one of the raw input files" readreplay from-sam --single -q --emit own.fq -o x.rrm own.fq star.sam
+same "...and the raw file is untouched" own.fq star.fq
 
 # ---------- Nextflow samplesheet and host index (stub run; needs nextflow) ----------
 if command -v nextflow >/dev/null; then
