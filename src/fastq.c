@@ -1,5 +1,5 @@
 /* Threaded FASTQ reader: one thread per mate decompresses (gzip, multi-member/BGZF, or plain),
- * computes the MD5 of the file bytes as read, and parses complete records into blocks. */
+ * a second one, if wanted, computes the MD5 of the file bytes as read, and the first parses complete records into blocks. */
 #include "rr.h"
 
 #include <dirent.h>
@@ -43,11 +43,70 @@ static block_t *q_get(queue_t *q) {
     return b;
 }
 
+/* ---------------- MD5 of the file bytes ---------------- */
+/* Runs in a thread of its own, so that the reader, which sets the pace, only decompresses. The bytes
+ * stay in the reader's input buffer: md5x_wait() must be called before that buffer is changed. */
+typedef struct {
+    pthread_t th;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;        /* only ever one side waits: the thread for data, or the reader for idle */
+    const uint8_t *p;         /* bytes being hashed; NULL = idle */
+    size_t n;
+    int stop;
+    md5_t md5;
+} md5x_t;
+
+static void *md5x_main(void *arg) {
+    md5x_t *x = arg;
+    pthread_mutex_lock(&x->mu);
+    for (;;) {
+        while (!x->p && !x->stop) pthread_cond_wait(&x->cv, &x->mu);
+        if (!x->p) break;
+        pthread_mutex_unlock(&x->mu);
+        md5_update(&x->md5, x->p, x->n);
+        pthread_mutex_lock(&x->mu);
+        x->p = NULL;
+        pthread_cond_signal(&x->cv);
+    }
+    pthread_mutex_unlock(&x->mu);
+    return NULL;
+}
+static void md5x_start(md5x_t *x) {
+    memset(x, 0, sizeof *x);
+    md5_init(&x->md5);
+    pthread_mutex_init(&x->mu, 0);
+    pthread_cond_init(&x->cv, 0);
+    if (pthread_create(&x->th, NULL, md5x_main, x)) die("cannot start MD5 thread");
+}
+static void md5x_wait(md5x_t *x) {
+    pthread_mutex_lock(&x->mu);
+    while (x->p) pthread_cond_wait(&x->cv, &x->mu);
+    pthread_mutex_unlock(&x->mu);
+}
+static void md5x_put(md5x_t *x, const uint8_t *p, size_t n) {     /* after md5x_wait */
+    pthread_mutex_lock(&x->mu);
+    x->p = p;
+    x->n = n;
+    pthread_cond_signal(&x->cv);
+    pthread_mutex_unlock(&x->mu);
+}
+static void md5x_finish(md5x_t *x, char hex[33]) {
+    md5x_wait(x);
+    pthread_mutex_lock(&x->mu);
+    x->stop = 1;
+    pthread_cond_signal(&x->cv);
+    pthread_mutex_unlock(&x->mu);
+    pthread_join(x->th, NULL);
+    pthread_mutex_destroy(&x->mu);
+    pthread_cond_destroy(&x->cv);
+    md5_hex(&x->md5, hex);
+}
+
 /* ---------------- byte source with decompression ---------------- */
 typedef struct {
     int fd;
     srcfile_t *sf;
-    md5_t md5;
+    md5x_t md5;
     int want_md5;
     uint8_t *in;
     size_t in_len, in_pos;
@@ -65,6 +124,7 @@ typedef struct {
 /* make at least k unread bytes available if the file has them; returns available count */
 static size_t need(src_t *s, size_t k) {
     while (s->in_len - s->in_pos < k && !s->eof_in) {
+        if (s->want_md5) md5x_wait(&s->md5);
         if (s->in_pos) {
             memmove(s->in, s->in + s->in_pos, s->in_len - s->in_pos);
             s->in_len -= s->in_pos;
@@ -74,7 +134,7 @@ static size_t need(src_t *s, size_t k) {
         do r = read(s->fd, s->in + s->in_len, IN_CAP - s->in_len); while (r < 0 && errno == EINTR);
         if (r < 0) die("read error in %s: %s", s->sf->path, strerror(errno));
         if (r == 0) { s->eof_in = 1; break; }
-        if (s->want_md5) md5_update(&s->md5, s->in + s->in_len, (size_t)r);
+        if (s->want_md5) md5x_put(&s->md5, s->in + s->in_len, (size_t)r);
         s->sf->size += (uint64_t)r;
         s->in_len += (size_t)r;
     }
@@ -100,7 +160,7 @@ static void src_open(src_t *s, srcfile_t *sf, int want_md5) {
     s->fd = open(sf->path, O_RDONLY);
     if (s->fd < 0) die("cannot open %s: %s", sf->path, strerror(errno));
     s->in = xmalloc(IN_CAP);
-    if (want_md5) md5_init(&s->md5);
+    if (want_md5) md5x_start(&s->md5);
     size_t a = need(s, 2);
     if (a >= 2 && s->in[s->in_pos] == 0x1f && s->in[s->in_pos + 1] == 0x8b) {
         s->mode = 2;
@@ -186,7 +246,7 @@ static void src_close(src_t *s) {
         while (need(s, IN_CAP)) s->in_pos = s->in_len;
     }
     if (s->z_init) inflateEnd(&s->z);
-    if (s->want_md5) md5_hex(&s->md5, s->sf->md5);
+    if (s->want_md5) md5x_finish(&s->md5, s->sf->md5);
     else s->sf->md5[0] = 0;
     close(s->fd);
     free(s->in);
