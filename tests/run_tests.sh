@@ -433,6 +433,31 @@ PYEOF
     expect_fail "failing Trimmomatic stops the run instead of hanging" "failed: trimmomatic" \
         timeout 120 readreplay-clean -1 "$R1" -2 "$R2" -x host -o z.rrm -t 2 --trimmomatic-options "NOSUCHSTEP:1 MINLEN:50"
     [ ! -e z.rrm ] && ok "no mask left behind after a failure" || bad "mask left behind after a failure"
+    # a run that fails in the last checks leaves neither a mask nor emitted reads, and keeps those of an earlier run
+    printf '#!/bin/bash\n[ "$1" = -version ] && { echo 0; exit 0; }\njava -Xmx500m -jar "%s" "$@" 2>&1 | sed "s/^Input Read Pairs: /&9/"\n' \
+        "${TRIMMOMATIC_JAR:-}" > badtrim; chmod +x badtrim
+    if [ -n "${TRIMMOMATIC_JAR:-}" ]; then
+        echo earlier > bt_2.fq
+        expect_fail "a run that fails in the last checks" "Trimmomatic read 9" readreplay-clean -1 "$R1" -2 "$R2" -x host -o bt.rrm -t 2 \
+            --trimmomatic ./badtrim --adapters "$(find "$(dirname "$TRIMMOMATIC_JAR")/adapters" /usr/share/trimmomatic -name NexteraPE-PE.fa 2> /dev/null | head -1)" \
+            --emit1 bt_1.fq --emit2 bt_2.fq
+        [ "$(find . -maxdepth 1 \( -name 'bt.rrm*' -o -name 'bt_*' \))" = ./bt_2.fq ] && [ "$(cat bt_2.fq)" = earlier ] \
+            && ok "...leaves no mask and no emitted reads, and an earlier file as it was" || bad "failed run left: $(ls bt.rrm* bt_*)"
+    fi
+    ln -sf lk_target.fq lk.fq
+    readreplay-clean -1 "$R1" -2 "$R2" -x host -o lk.rrm -t 2 --emit lk.fq 2> /dev/null
+    [ -L lk.fq ] && [ -s lk_target.fq ] && ok "--emit to a link writes the file it points to" || bad "--emit replaced a link"
+    MSG="two outputs are the same file"
+    expect_fail "readreplay-clean: mask and --stats in one file are refused" "$MSG" readreplay-clean -1 "$R1" -2 "$R2" -x host -o co.rrm --stats ./co.rrm
+    expect_fail "readreplay-clean: --emit1 and --emit2 in one file are refused" "$MSG" readreplay-clean -1 "$R1" -2 "$R2" -x host -o co.rrm --emit1 co.fq --emit2 co.fq
+    expect_fail "readreplay-clean: --stats onto a log is refused" "$MSG" readreplay-clean -1 "$R1" -2 "$R2" -x host -o co.rrm --stats co.bowtie2.log
+    expect_fail "readreplay-clean: a folder as mask is refused" "not a regular file" readreplay-clean -1 "$R1" -2 "$R2" -x host -o .
+    cp host.1.bt2 host.1.keep; cp star_ad.fa star_ad.keep 2> /dev/null || { echo '>a' > star_ad.fa; echo ACGTACGT >> star_ad.fa; cp star_ad.fa star_ad.keep; }
+    expect_fail "readreplay-clean: --stats onto the index is refused" "one of the input files" readreplay-clean -1 "$R1" -2 "$R2" -x host -o co.rrm --stats host.1.bt2
+    expect_fail "readreplay-clean: -o onto the adapter file is refused" "one of the input files" readreplay-clean -1 "$R1" -2 "$R2" -x host -o star_ad.fa --adapters star_ad.fa
+    cmp -s host.1.bt2 host.1.keep && cmp -s star_ad.fa star_ad.keep && ok "...and both are untouched" || bad "index or adapter file changed"
+    expect_fail "readreplay-clean: --emit into the input folder is refused" "in the input folder" readreplay-clean -1 ill1 -2 ill2 -x host -o co.rrm --emit ill1/clean.fastq
+    expect_fail "--chopper without --ont/--hifi is refused" "need --ont or --hifi" readreplay-clean -U "${L1[0]:-$R1}" -x host -o co.rrm --chopper chopper
     readreplay-clean -1 "$R1" -2 "$R2" -x host -o so.rrm -t 2 --emit - 2> /dev/null > so.fq
     same "--emit - (stdout) == interleaved apply" so.fq inter.fq
     expect_fail "bowtie2 options that break the contract are refused" "must not" \
@@ -591,15 +616,20 @@ PYEOF
     # interrupted run: the steps downstream of the stopped one see the end of their input and may finish normally
     printf '#!/bin/bash\n[ "$1" = --version ] && { echo "chopper 0"; exit 0; }\nexec sleep 30\n' > slowchop; chmod +x slowchop
     rm -f lrc_int.rrm
-    readreplay-clean --ont --chopper ./slowchop -U lrc/ont -x lrc.ont.mmi -o lrc_int.rrm -t 2 2> lrc_int.err & ip=$!
+    readreplay-clean --ont --chopper ./slowchop -U lrc/ont -x lrc.ont.mmi -o lrc_int.rrm --emit lrc_int.fq -t 2 2> lrc_int.err & ip=$!
     sleep 3; kill -TERM "$ip"; wait "$ip"; rc=$?; sleep 0.5
-    [ "$rc" -ne 0 ] && [ -z "$(ls lrc_int.rrm* 2> /dev/null)" ] && ok "an interrupted run leaves no mask" \
-        || bad "interrupted run (rc=$rc) left: $(ls lrc_int.rrm* 2> /dev/null)"
+    [ "$rc" -ne 0 ] && [ -z "$(ls lrc_int.rrm* lrc_int.fq* 2> /dev/null)" ] && ok "an interrupted run leaves no mask and no emitted reads" \
+        || bad "interrupted run (rc=$rc) left: $(ls lrc_int.rrm* lrc_int.fq* 2> /dev/null)"
+    printf '#!/bin/bash\n[ "$1" = --version ] && { echo "chopper 0"; exit 0; }\nchopper "$@" 2> >(sed "s/^Kept /&9/" >&2)\n' > badchop; chmod +x badchop
+    expect_fail "--ont: a run that fails in the last checks" "chopper kept 9" readreplay-clean --ont --chopper ./badchop -U lrc/ont -x lrc.ont.mmi \
+        -o lrc_bad.rrm --emit lrc_bad.fq -t 2
+    [ -z "$(ls lrc_bad.rrm* lrc_bad.fq* 2> /dev/null)" ] && ok "...leaves no mask and no emitted reads" || bad "failed run left: $(ls lrc_bad.*)"
     expect_ok "readreplay-clean --hifi" readreplay-clean --hifi -U lrc/hifi -x lrc.hifi.mmi -o lrc_h.rrm -t 2 --emit lrc_h_e.fq
     zcat lrc/hifi/run_0.fastq.gz lrc/hifi/run_1.fastq.gz lrc/hifi/run_2.fastq.gz lrc/hifi/run_3.fastq.gz \
         | minimap2 -a --secondary=no -x map-hifi -t 2 lrc.hifi.mmi - 2> /dev/null | samtools view -f 4 - | samtools fastq - 2> /dev/null > lrc_h_ref.fq
     [ -s lrc_h_ref.fq ] && [ "$(fqset lrc_h_ref.fq | md5sum)" = "$(fqset lrc_h_e.fq | md5sum)" ] \
         && ok "--hifi == minimap2 -x map-hifi | unmapped reads (no read filter)" || bad "--hifi differs from minimap2 + unmapped reads"
+    [ ! -e lrc_h.chopper.log ] && ok "--hifi: no log of the chopper that did not run" || bad "--hifi: empty chopper log"
     readreplay info lrc_h.rrm | grep -q '"filtering": null' && ok "--hifi: mask records no read filter" || bad "--hifi: filter recorded"
     expect_fail "--ont needs -U" "needs the reads as -U" readreplay-clean --ont -1 lrc/ont -2 lrc/hifi -x lrc.ont.mmi -o x.rrm
     expect_fail "--ont refuses short-read options" "not for long reads" readreplay-clean --ont -U lrc/ont -x lrc.ont.mmi -o x.rrm --bowtie2-options "--fast"

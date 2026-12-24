@@ -73,7 +73,7 @@ killtree() {   # a process and everything it started (e.g. bowtie2 wrapper -> bo
 
 R1="" R2="" RU="" IDX="" OUT="" THREADS=4 EMIT="" EMIT1="" EMIT2="" NAMES=kneaddata SRC=NexteraPE
 ADAPTERS="" TRIM_OPTS="" BT2_OPTS="--very-sensitive-local" TRIMMO_CMD="" STATS="" LOGDIR="" TMPD="${TMPDIR:-/tmp}" EXT=1
-LR="" MINLEN_LR="" MINQ_LR="" MM2_OPTS="" CHOPPER_CMD=chopper NAMES_SET=0 SHORT_OPTS_SET=""
+LR="" MINLEN_LR="" MINQ_LR="" MM2_OPTS="" CHOPPER_CMD=chopper NAMES_SET=0 SHORT_OPTS_SET="" CHOPPER_SET=""
 while [ $# -gt 0 ]; do
     case "$1" in
         -1) R1=$2; shift 2 ;;
@@ -91,7 +91,7 @@ while [ $# -gt 0 ]; do
         --min-length) MINLEN_LR=$2; shift 2 ;;
         --min-quality) MINQ_LR=$2; shift 2 ;;
         --minimap2-options) MM2_OPTS=$2; shift 2 ;;
-        --chopper) CHOPPER_CMD=$2; shift 2 ;;
+        --chopper) CHOPPER_CMD=$2; CHOPPER_SET=1; shift 2 ;;
         --no-dehosted) EXT=0; shift ;;
         --dehosted) EXT=1; shift ;;   # default; accepted for scripts written for 0.2 previews
         --sequencer-source) SRC=$2; SHORT_OPTS_SET+=" --sequencer-source"; shift 2 ;;
@@ -130,7 +130,7 @@ if [ -n "$LR" ]; then
     [[ $MINQ_LR =~ ^(0|[1-9][0-9]*)([.][0-9]+)?$ ]] || die "--min-quality must be a number"
     command -v minimap2 >/dev/null || die "minimap2 not found in PATH"
 else
-    [ -z "$MINLEN_LR$MINQ_LR$MM2_OPTS" ] || die "--min-length, --min-quality and --minimap2-options need --ont or --hifi"
+    [ -z "$MINLEN_LR$MINQ_LR$MM2_OPTS$CHOPPER_SET" ] || die "--min-length, --min-quality, --minimap2-options and --chopper need --ont or --hifi"
     command -v bowtie2 >/dev/null || die "bowtie2 not found in PATH"
 fi
 IFS=';' read -r -a F1 <<< "$R1"
@@ -141,14 +141,6 @@ if [ "$SE" -eq 0 ]; then
     [ "$R1" != "$R2" ] || die "R1 and R2 are the same"
 fi
 for f in "${F1[@]}" "${F2[@]}"; do [ -r "$f" ] && [ -s "$f" ] || die "cannot read input file or folder (or empty): $f"; done
-# an output that is one of the raw files (also through a link) would destroy it
-for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS"; do
-    [ -n "$o" ] && [ -f "$o" ] || continue
-    for f in "${F1[@]}" "${F2[@]}"; do
-        [ -d "$f" ] && set -- "$f"/* || set -- "$f"
-        for g in "$@"; do [ ! "$o" -ef "$g" ] || die "output $o is one of the input files"; done
-    done
-done
 if [ -n "$LR" ]; then
     [ -f "$IDX" ] && [ -r "$IDX" ] && [ -s "$IDX" ] || die "-x: cannot read the minimap2 index or host FASTA $IDX"
 else
@@ -160,6 +152,35 @@ OUTDIR=$(dirname -- "$OUT")
 LOGDIR=${LOGDIR:-$OUTDIR}
 mkdir -p "$LOGDIR" || die "cannot create log directory $LOGDIR"
 BASE=$(basename -- "$OUT"); BASE=${BASE%.rrm}
+if [ -n "$LR" ]; then TLOG=$LOGDIR/$BASE.chopper.log BLOG=$LOGDIR/$BASE.minimap2.log
+else TLOG=$LOGDIR/$BASE.trimmomatic.log BLOG=$LOGDIR/$BASE.bowtie2.log
+fi
+
+# an output or log that is one of the inputs (raw reads, index, adapters; also through a link) would destroy it,
+# and so would two outputs in one file
+[ ! -e "$OUT" ] || [ -f "$OUT" ] || die "cannot write the mask to $OUT: not a regular file"
+OUTS=()
+for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS" "$TLOG" "$BLOG"; do
+    [ -n "$o" ] && [ "$o" != - ] || continue
+    [ -f "$o" ] || [ ! -e "$o" ] || continue           # pipes, /dev/null
+    for f in "${F1[@]}" "${F2[@]}" "$IDX" "$IDX".*bt2 "$IDX".*bt2l "$ADAPTERS"; do
+        if [ -d "$f" ]; then
+            case "$o" in *.fastq|*.fq|*.fastq.gz|*.fq.gz)
+                [ -e "$o" ] || [ ! "$(dirname -- "$o")" -ef "$f" ] || die "output $o would be in the input folder $f and be read as input; write it elsewhere" ;;
+            esac
+            set -- "$f"/*
+        else
+            set -- "$f"
+        fi
+        for g in "$@"; do [ ! "$o" -ef "$g" ] || die "output $o is one of the input files"; done
+    done
+    for p in "${OUTS[@]:-}"; do
+        [ -n "$p" ] || continue
+        if [ "$o" -ef "$p" ] || { [ ! -e "$o" ] && [ ! -e "$p" ] && [ "$(basename -- "$o")" = "$(basename -- "$p")" ] &&
+            [ "$(dirname -- "$o")" -ef "$(dirname -- "$p")" ]; }; then die "two outputs are the same file: $o"; fi
+    done
+    OUTS+=("$o")
+done
 
 if [ -z "$LR" ]; then
 # Trimmomatic command
@@ -256,6 +277,20 @@ W=$(mktemp -d "$TMPD/readreplay-clean.XXXXXX") || die "cannot create temporary d
 # from-sam writes the mask under this name; it gets its final name only after all checks. A run that is
 # interrupted (a step may see the end of its input and finish normally) thus never leaves a wrong mask.
 STAGE=$OUT.part$$
+# The same for the emitted reads, so that a failed run leaves none behind. Stdout, pipes, devices and links are
+# written directly.
+STAGED=()
+stage_emit() {   # sets E to the name from-sam writes for output $1
+    E=$1
+    case "$1" in ''|-|/dev/*|/proc/*) return 0 ;; esac
+    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; } || [ ! -w "$(dirname -- "$1")" ]; then return 0; fi
+    E=$1.part$$; STAGED+=("$1")
+}
+publish() {      # all checks passed: final names, the mask last
+    local o
+    for o in "${STAGED[@]:-}"; do [ -z "$o" ] || mv -f -- "$o.part$$" "$o" || die "cannot write $o"; done
+    mv -f -- "$STAGE" "$OUT" || die "cannot write $OUT"
+}
 PIDS=()
 cleanup() {
     local p
@@ -267,6 +302,7 @@ cleanup() {
     done
     rm -rf -- "$W"
     rm -f -- "$STAGE" "$STAGE".tmp*     # .tmpPID: a mask that from-sam was still writing
+    for p in "${STAGED[@]:-}"; do [ -z "$p" ] || rm -f -- "$p.part$$"; done
 }
 trap cleanup EXIT
 trap 'die "interrupted"' INT TERM
@@ -300,13 +336,8 @@ fi
 # supervisor loop stops all of them as soon as one fails, so a failing step can never leave
 # the others blocked on a pipe.
 mkfifo "$W/raw1" "$W/raw2" "$W/trim1" "$W/trim2" "$W/inter" "$W/sam"
-TLOG=$LOGDIR/$BASE.trimmomatic.log
-BLOG=$LOGDIR/$BASE.bowtie2.log
 SJSON=$W/stats.json
 if [ -n "$LR" ]; then
-    TLOG=$LOGDIR/$BASE.chopper.log
-    BLOG=$LOGDIR/$BASE.minimap2.log
-    : > "$TLOG"
     [ "${#CHOPPER[@]}" -gt 0 ] && log "chopper $CHOPPER_VERSION: min. length $MINLEN_LR, min. mean quality $MINQ_LR (1 thread)"
     log "minimap2 $MM2_VERSION: $MM2_DESC against $(basename -- "$IDX"), $THREADS threads"
 else
@@ -314,8 +345,11 @@ log "Trimmomatic $TRIMMO_VERSION: $TRIM_OPTS"
 log "bowtie2 $BT2_VERSION: $BT2_OPTS against $(basename -- "$IDX"), $THREADS threads"
 fi
 EMIT_ARGS=()
-[ -n "$EMIT" ] && EMIT_ARGS=(--emit "$EMIT" --names "$NAMES")
-[ -n "$EMIT1" ] && EMIT_ARGS=(-1 "$EMIT1" -2 "$EMIT2" --names "$NAMES")
+if [ -n "$EMIT" ]; then stage_emit "$EMIT"; EMIT_ARGS=(--emit "$E" --names "$NAMES"); fi
+if [ -n "$EMIT1" ]; then
+    stage_emit "$EMIT1"; EMIT_ARGS=(-1 "$E")
+    stage_emit "$EMIT2"; EMIT_ARGS+=(-2 "$E" --names "$NAMES")
+fi
 
 declare -A STEP=() RC=()
 NSTEP=0 NDONE=0
@@ -403,7 +437,8 @@ fi
 
 wait_steps
 if [ -n "$FAIL" ]; then
-    die "failed: $FAIL; logs: $TLOG, $BLOG"
+    LOGS="$TLOG, $BLOG"; [ -z "$LR" ] || [ "${#CHOPPER[@]}" -gt 0 ] || LOGS=$BLOG
+    die "failed: $FAIL; logs: $LOGS"
 fi
 if [ -n "$LR" ]; then
     # sanity checks: counts reported by chopper and minimap2 must match the mask
@@ -422,7 +457,7 @@ if [ -n "$LR" ]; then
     if [ "$EXT" -eq 1 ]; then
         grep -q '"dehosted": true' "$SJSON" || die "the dehosted set was not recorded (see $SJSON)"
     fi
-    mv -f -- "$STAGE" "$OUT" || die "cannot write $OUT"
+    publish
     if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
     log "done: $(basename -- "$OUT")"
     exit 0
@@ -450,6 +485,6 @@ if [ "$EXT" -eq 1 ]; then
     grep -q '"dehosted": true' "$SJSON" || die "the dehosted set was not recorded (see $SJSON)"
 fi
 
-mv -f -- "$STAGE" "$OUT" || die "cannot write $OUT"
+publish
 if [ -n "$STATS" ]; then cp "$SJSON" "$STATS"; else cat "$SJSON" >&2; fi
 log "done: $(basename -- "$OUT")"
