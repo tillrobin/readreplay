@@ -75,6 +75,75 @@ cat sample_L001_R1.fastq.gz sample_L002_R1.fastq.gz > multi_R1.fq.gz       # two
 expect_ok "plain + CRLF + multi-member gzip inputs" readreplay apply -q -o all2.fq - multi_R1.fq.gz crlf_R2.fq
 same "mixed input formats give identical stream" all.fq all2.fq
 
+# ---------- derive: order of the cleaned reads, trims, duplicates, bad input (no external tools needed) ----------
+python3 - dv <<'PYEOF' || bad "derive test data"
+import gzip, os, random, sys
+out = sys.argv[1]; rng = random.Random(5); os.makedirs(out, exist_ok=True)
+def recs(mate):
+    r = []
+    for lane in (1, 2):
+        L = gzip.open(f"sample_L00{lane}_R{mate}.fastq.gz", "rt").read().split("\n")
+        r += [(L[i][1:], L[i + 1], L[i + 3]) for i in range(0, len(L) - 3, 4)]
+    return r
+raw = list(zip(recs(1), recs(2)))
+def cut(r, m, five, three):
+    n, s, q = r
+    a = rng.randint(1, 60) if rng.random() < five else 0
+    b = rng.randint(1, 60) if rng.random() < three else 0
+    if rng.random() < 0.02: b = len(s) - a - rng.randint(0, 40)       # shorter than the search anchor, or empty
+    return [n.split()[0], f"/{m}", s[a:len(s) - b], q[a:len(q) - b]]
+def clean(five, three, keep=0.8): return [[cut(r[0], 1, five, three), cut(r[1], 2, five, three)] for r in raw if rng.random() < keep]
+def write(name, recs, m):
+    with open(f"{out}/{name}_{m + 1}.fq", "w") as f:
+        for r in recs: f.write(f"@{r[m][0]}{r[m][1]}\n{r[m][2]}\n+\n{r[m][3]}\n")
+def both(name, a, b=None):
+    write(name, a, 0); write(name, b or a, 1)
+c = clean(0.3, 0.4); s = rng.sample(c, len(c)); n = len(c)
+both("c", c); both("same", s); both("r2shuf", c, s); both("swap", c[n // 2:] + c[:n // 2])
+both("late", c, c[:-2] + [c[-1], c[-2]]); both("notrim", clean(-1, -1, 2)); both("t5", clean(1, -1))
+both("dup", c + [c[5]]); both("dup2", c, c[:-1] + [c[5]]); both("miss2", c[:9] + c[10:], c[:19] + c[20:])
+kd = [[[(r[m][0] + f" {m + 1}:N:0:ACGTACGT+TTGCAGCA").replace(" ", "."), f"#0/{m + 1}"] + r[m][2:] for m in (0, 1)] for r in c]
+both("kd", kd)
+x = [[list(m) for m in r] for r in c]; k = next(i for i in range(40, n) if len(x[i][1][3]) > 5)
+x[k][1][3] = x[k][1][3][:-1] + "~"; both("alt", x)
+i = next(i for i, r in enumerate(raw) if r[0][0].split()[0] == c[5][0][0])
+for m in (0, 1):                                                      # raw input with a kept pair twice / without a kept pair
+    for name, rr in (("rawdup", raw + [raw[i]]), ("rawmiss", raw[:i] + raw[i + 1:])):
+        with open(f"{out}/{name}_{m + 1}.fq", "w") as f:
+            for r in rr: f.write(f"@{r[m][0]}\n{r[m][1]}\n+\n{r[m][2]}\n")
+PYEOF
+dv() { # description, cleaned set, reference set, derive options...: the derived mask rebuilds the reference reads
+    local d=$1 c=$2 ref=$3; shift 3
+    if readreplay derive -q "$@" -o "dv/$c.rrm" "$R1" "$R2" "dv/${c}_1.fq" "dv/${c}_2.fq" 2> dv/err \
+       && readreplay apply -q --names core -1 dv/a1.fq -2 dv/a2.fq "dv/$c.rrm" "$R1" "$R2" 2>> dv/err \
+       && cmp -s dv/a1.fq <(sed '1~4s,/[12]$,,' "dv/${ref}_1.fq") && cmp -s dv/a2.fq <(sed '1~4s,/[12]$,,' "dv/${ref}_2.fq"); then ok "derive: $d"
+    else bad "derive: $d ($(tail -1 dv/err))"; fi
+}
+dv "cleaned reads in raw order (both ends trimmed, empty and very short reads)" c c
+dv "shuffled, R1 and R2 in the same order" same c
+dv "R1 in raw order, R2 shuffled" r2shuf c
+dv "second half before the first" swap c
+dv "R2 order differs in the last two reads only" late c
+dv "all pairs kept, none trimmed" notrim notrim
+dv "5' trims only" t5 t5
+dv "KneadData names made of the whole header" kd c --name-style kneaddata
+expect_ok "derive: single-end from R2" readreplay derive -q -o dv/se.rrm "$R2" dv/same_2.fq
+readreplay apply -q --names core -o dv/se.fq dv/se.rrm "$R2" && cmp -s dv/se.fq <(sed '1~4s,/[12]$,,' dv/c_2.fq) \
+    && ok "derive: single-end mask rebuilds the reads" || bad "derive: single-end mask"
+mkfifo dv/p1 dv/p2
+( cat dv/c_1.fq > dv/p1; cat dv/c_2.fq > dv/p2 ) & cp=$!
+if timeout 60 readreplay derive -q -o dv/pipe.rrm "$R1" "$R2" dv/p1 dv/p2 && [ "$(readreplay info dv/pipe.rrm | grep -o '"checksum": "[0-9a-f]*"')" = "$(readreplay info dv/c.rrm | grep -o '"checksum": "[0-9a-f]*"')" ]; then
+    ok "derive: cleaned reads from named pipes, R1 written before R2"
+else bad "derive: named pipes"; fi
+kill $cp 2> /dev/null; wait $cp 2> /dev/null
+expect_fail "derive: a name twice in the cleaned files is refused" "duplicate read name in dv/dup_[12].fq" readreplay derive -q -o x.rrm "$R1" "$R2" dv/dup_1.fq dv/dup_2.fq
+expect_fail "derive: a name twice in cleaned R2 only is refused" "duplicate read name in dv/dup2_2.fq" readreplay derive -q -o x.rrm "$R1" "$R2" dv/dup2_1.fq dv/dup2_2.fq
+expect_fail "derive: a pair with one mate missing from the cleaned files is refused" "only one of the cleaned files" readreplay derive -q -o x.rrm "$R1" "$R2" dv/miss2_1.fq dv/miss2_2.fq
+expect_fail "derive: an altered quality value is refused" "R2 read .* not an unmodified substring" readreplay derive -q -o x.rrm "$R1" "$R2" dv/alt_1.fq dv/alt_2.fq
+expect_fail "derive: a kept pair twice in the raw input is refused" "raw input contains the read name .* twice" readreplay derive -q -o x.rrm dv/rawdup_1.fq dv/rawdup_2.fq dv/c_1.fq dv/c_2.fq
+expect_fail "derive: a cleaned pair absent from the raw input is refused" "1 cleaned pairs were not found" readreplay derive -q -o x.rrm dv/rawmiss_1.fq dv/rawmiss_2.fq dv/c_1.fq dv/c_2.fq
+expect_fail "derive: whole-header names need --name-style kneaddata" "try --name-style kneaddata" readreplay derive -q -o x.rrm "$R1" "$R2" dv/kd_1.fq dv/kd_2.fq
+
 if [ "$HAVE_PIPE" -eq 1 ]; then
     bowtie2-build -q host.fa host > /dev/null 2>&1 || bad "bowtie2-build"
     # ---------- first run ----------
