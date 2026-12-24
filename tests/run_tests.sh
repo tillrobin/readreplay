@@ -61,6 +61,26 @@ for _ in $(seq 1 40); do
     wait $rd
 done
 [ "$hang" -eq 0 ] && ok "no reads into a named pipe: ends (40 runs)" || bad "no reads into a named pipe: $hang of 40 runs hung or failed"
+# ---------- outputs that are not what they seem, and inputs that must survive ----------
+mkdir -p rv && ( cd rv
+printf '@a/1\nAC\n+\nIJ\n' > one; printf '@a/2\nGT\n+\nKL\n' > two
+readreplay derive -q -o pair one two one two
+ln -s same.fq link.fq
+expect_fail "an output that is a link to a missing file is refused (would be the same file as -2)" "link to a file that does not exist" readreplay apply -q -1 link.fq -2 same.fq pair one two
+[ ! -e same.fq ] && ok "nothing was written for the refused pair of outputs" || bad "refused outputs: a file was written"
+expect_fail "-1 and -2 in one new file are refused" "same file" readreplay apply -q -1 x.fq -2 ./x.fq pair one two
+ln one ./-; cp one one.keep
+expect_fail "--stats - is refused (no file named '-' is written)" "not a file name" readreplay verify -q --stats - pair one two
+same "raw file linked as '-' is unchanged" one one.keep; rm -f ./-
+readreplay derive -q -o 'mask;one.rrm' one two one two; cp 'mask;one.rrm' mask.keep
+expect_fail "a mask with ';' in its name is not overwritten by apply -o" "one of the input files" readreplay apply -q -o 'mask;one.rrm' 'mask;one.rrm' one two
+same "that mask is unchanged" 'mask;one.rrm' mask.keep
+mkdir sd; expect_fail "--stats onto a folder is refused" "is a folder" readreplay verify -q --stats sd pair one two
+bash -c 'p=t.rrm.tmp$$; cp one "$p"; echo "$p" > name; exec readreplay derive -q -o t.rrm "$p" two one two' && same "a raw file named like the old temporary mask survives derive" "$(cat name)" one.keep \
+    || bad "derive with a raw file named MASK.tmpPID"
+ls t.rrm.tmp?????? > /dev/null 2>&1 && bad "temporary mask left behind" || ok "no temporary mask left behind"
+) > rv.log 2>&1; grep -E '^(PASS|FAIL|      )' rv.log
+PASS=$((PASS + $(grep -c '^PASS' rv.log))); FAIL=$((FAIL + $(grep -c '^FAIL' rv.log)))
 same "mixed input formats give identical stream" all.fq all2.fq
 
 if [ "$HAVE_PIPE" -eq 1 ]; then

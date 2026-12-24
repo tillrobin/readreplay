@@ -137,3 +137,49 @@ void refuse_input_as_output(const char *out, const char *spec) {
             die("output %s is one of the input files", out);
     free(list);
 }
+
+/* The same for a single input file whose name is taken as it is (a mask): no ';' list. */
+void refuse_file_as_output(const char *out, const char *file) {
+    struct stat so, si;
+    if (!out || !file || stat(out, &so) || !S_ISREG(so.st_mode)) return;
+    if (!stat(file, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is one of the input files", out);
+}
+
+/* An output path that would not be the file it seems to be: a link to a file that does not exist yet (another
+ * output may be that file), a folder, or '-' where it does not stand for stdout. NULL = not given. */
+void check_output(const char *out, int dash_is_stdout) {
+    struct stat l, s;
+    if (!out) return;
+    if (!strcmp(out, "-")) {
+        if (dash_is_stdout) return;
+        die("'-' is not a file name here; give a file");
+    }
+    const int there = !stat(out, &s);
+    if (!there && !lstat(out, &l) && S_ISLNK(l.st_mode)) die("output %s is a link to a file that does not exist; give the file itself", out);
+    if (there && S_ISDIR(s.st_mode)) die("output %s is a folder; give a file", out);
+}
+
+static int same_folder(const char *a, const char *b) {
+    struct stat x, y;
+    char *da = xstrdup(a), *db = xstrdup(b), *sa = strrchr(da, '/'), *sb = strrchr(db, '/');
+    if (sa) sa[sa == da] = 0;
+    if (sb) sb[sb == db] = 0;
+    const int r = !stat(sa ? da : ".", &x) && !stat(sb ? db : ".", &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+    free(da);
+    free(db);
+    return r;
+}
+/* Two outputs in one file would destroy each other. Stdout and outputs that are no regular files are not checked. */
+void refuse_same_output(const char *const *out, int n) {
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < i; j++) {
+            struct stat a, b;
+            if (!out[i] || !out[j] || !strcmp(out[i], "-") || !strcmp(out[j], "-")) continue;
+            const int ea = !stat(out[i], &a), eb = !stat(out[j], &b);
+            int same = 0;
+            if (ea && eb) same = S_ISREG(a.st_mode) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+            else if (!ea && !eb) same = !strcmp(base_name(out[i]), base_name(out[j])) && same_folder(out[i], out[j]);
+            if (same) die("two outputs are the same file: %s", out[i]);
+        }
+    }
+}

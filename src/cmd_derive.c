@@ -96,6 +96,9 @@ int cmd_derive(int argc, char **argv) {
         refuse_input_as_output(out, argv[k]);
         refuse_input_as_output(stats, argv[k]);
     }
+    check_output(out, 0);
+    check_output(stats, 0);
+    refuse_same_output((const char *[]){ out, stats }, 2);
     const char *raw1 = argv[optind], *raw2 = argv[optind + 1];
     char *metatxt = build_meta(style == STYLE_TOKEN ? "derive" : "derive (kneaddata names)", argc, argv, meta);
 

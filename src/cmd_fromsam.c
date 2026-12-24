@@ -143,8 +143,11 @@ int cmd_from_sam(int argc, char **argv) {
     char *metatxt = build_meta("from-sam", argc, argv, meta);
 
     const char *outs[5] = { out, stats, emit, e1, e2 };
-    for (int i = 0; i < 5; i++)
+    for (int i = 0; i < 5; i++) {
         for (int k = optind; k < argc; k++) refuse_input_as_output(outs[i], argv[k]);
+        check_output(outs[i], i >= 2);
+    }
+    refuse_same_output(outs, 5);
     writer_t W;
     writer_open(&W, emit, e1, e2, names, emit || e1);
     mbuild_t B;

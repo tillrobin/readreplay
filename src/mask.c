@@ -232,8 +232,15 @@ static uint64_t write_file(const char *path, uint64_t n_raw, uint64_t n_kept, co
 
     size_t pl = strlen(path);
     char *tmp = xmalloc(pl + 16);
-    snprintf(tmp, pl + 16, "%s.tmp%ld", path, (long)getpid());
-    FILE *f = fopen(tmp, "wb");
+    /* a new file of our own next to the mask (never an existing one), renamed when complete */
+    snprintf(tmp, pl + 16, "%s.tmpXXXXXX", path);
+    const int tfd = mkstemp(tmp);
+    FILE *f = tfd < 0 ? NULL : fdopen(tfd, "wb");
+    if (f) {
+        const mode_t um = umask(0);
+        umask(um);
+        fchmod(tfd, 0666 & ~um);
+    }
     if (!f) die("cannot create %s: %s", tmp, strerror(errno));
     if (fwrite(hdr.d, 1, hdr.n, f) != hdr.n || (data->n && fwrite(data->d, 1, data->n, f) != data->n) || fflush(f) ||
         fsync(fileno(f)) || fclose(f)) {

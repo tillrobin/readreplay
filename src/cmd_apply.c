@@ -176,10 +176,12 @@ static int run(int argc, char **argv, int verify) {
     rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
 
     const char *outs[4] = { stats, o0, o1, o2 };
+    for (int i = 0; i < 4; i++) check_output(outs[i], i > 0);
+    refuse_same_output(outs, 4);
     for (int i = 0; i < 4; i++) {
         refuse_input_as_output(outs[i], spec1);
         refuse_input_as_output(outs[i], spec2);
-        if (!all) refuse_input_as_output(outs[i], mpath);
+        if (!all) refuse_file_as_output(outs[i], mpath);
     }
     writer_t W;
     writer_open(&W, o0, o1, o2, names, !verify);

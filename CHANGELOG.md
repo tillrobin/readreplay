@@ -11,6 +11,11 @@
   it is read.
 - Fixed: a command writing into a named pipe could hang at the end if no read was written (e.g. no
   read survived), in about 1 run of 50.
+- Fixed, data loss in further cases: `-1` and `-2` that are one file through a link to a file that
+  does not exist yet (both mates were written into one file, exit 0) and other outputs in one file are
+  refused; the temporary mask is a new file of its own (a raw file named `MASK.tmp<number>` was
+  replaced); `--stats -` and `--stats FOLDER` are refused; a mask whose name contains `;` is no longer
+  overwritten by `apply -o`; `readreplay-bench` writes only into a new or empty folder.
 - Fixed: a crafted mask with false counts could read or write outside memory; it is refused.
 - `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
   set, refusal of a changed raw file); runs in CI and is part of the release archive.

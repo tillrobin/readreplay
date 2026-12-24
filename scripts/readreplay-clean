@@ -93,8 +93,15 @@ IFS=';' read -r -a F2 <<< "$R2"
 for f in "${F1[@]}" "${F2[@]}"; do [ -r "$f" ] && [ -s "$f" ] || die "cannot read input file (or empty): $f"; done
 [ "$R1" != "$R2" ] || die "R1 and R2 are the same"
 # an output that is one of the raw files (also through a link) would destroy it
+[ "$STATS" != - ] || die "--stats needs a file name ('-' is not stdout here)"
+if [ -n "$STATS" ]; then
+    [ -d "$(dirname -- "$STATS")" ] && [ -w "$(dirname -- "$STATS")" ] || die "folder of --stats $STATS does not exist or is not writable"
+fi
 for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS"; do
-    [ -n "$o" ] && [ -f "$o" ] || continue
+    [ -n "$o" ] && [ "$o" != - ] || continue
+    [ ! -d "$o" ] || die "output $o is a folder; give a file"
+    [ ! -L "$o" ] || [ -e "$o" ] || die "output $o is a link to a file that does not exist; give the file itself"
+    [ -f "$o" ] || continue
     for f in "${F1[@]}" "${F2[@]}"; do [ ! "$o" -ef "$f" ] || die "output $o is one of the input files"; done
 done
 ls "$IDX".1.bt2 >/dev/null 2>&1 || ls "$IDX".1.bt2l >/dev/null 2>&1 || die "no bowtie2 index at $IDX (expected $IDX.1.bt2 or .1.bt2l)"
