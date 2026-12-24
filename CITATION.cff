@@ -1,12 +1,14 @@
 cff-version: 1.2.0
-message: "If you use readreplay, please cite it as below, together with the tools it runs (Trimmomatic, bowtie2)."
+message: "If you use readreplay, please cite it as below, together with the tools it runs (Illumina reads: Trimmomatic, bowtie2; long reads: minimap2, chopper)."
 type: software
 title: "readreplay: compact, verifiable masks instead of cleaned sequencing reads"
 abstract: >-
-  readreplay records how paired-end reads were cleaned (trimming and host removal) in a compact
-  mask and rebuilds the cleaned reads from the raw reads on demand, verified against checksums.
-  The first run is compatible with KneadData; masks can also be derived from existing KneadData,
-  Hostile or Deacon output. The same mask also yields host-free reads before trimming.
+  readreplay records how sequencing reads were cleaned (trimming or filtering, and host removal) in a
+  compact mask and rebuilds the cleaned reads from the raw reads on demand, verified against
+  checksums. It works with Illumina read pairs and single-end reads, Nanopore and PacBio HiFi reads.
+  For Illumina reads the first run is compatible with KneadData; masks can also be derived from
+  existing KneadData, Hostile or Deacon output. The same mask also yields host-free reads before
+  trimming.
 authors:
   - family-names: Lesker
     given-names: Till Robin
@@ -22,9 +24,6 @@ identifiers:
   - type: doi
     value: 10.5281/zenodo.25375289
     description: "Concept DOI: all versions, resolves to the latest"
-  - type: doi
-    value: 10.5281/zenodo.25375290
-    description: "readreplay 0.2.0"
 keywords:
   - metagenomics
   - bioinformatics
@@ -32,6 +31,9 @@ keywords:
   - FASTQ
   - read trimming
   - host removal
+  - long reads
+  - Nanopore
+  - PacBio HiFi
   - data storage
   - KneadData
   - Nextflow
@@ -66,3 +68,27 @@ references:
     start: 357
     end: 359
     doi: 10.1038/nmeth.1923
+  - type: article
+    title: "Minimap2: pairwise alignment for nucleotide sequences"
+    authors:
+      - family-names: Li
+        given-names: Heng
+    journal: Bioinformatics
+    year: 2018
+    volume: 34
+    issue: 18
+    start: 3094
+    end: 3100
+    doi: 10.1093/bioinformatics/bty191
+  - type: article
+    title: "NanoPack2: population-scale evaluation of long-read sequencing data"
+    authors:
+      - family-names: De Coster
+        given-names: Wouter
+      - family-names: Rademakers
+        given-names: Rosa
+    journal: Bioinformatics
+    year: 2023
+    volume: 39
+    issue: 5
+    doi: 10.1093/bioinformatics/btad311
