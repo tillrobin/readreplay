@@ -468,9 +468,9 @@ reads.*
 
 ## Benchmark on your own server and samples
 
-`readreplay-bench` runs the comparison for one of your paired-end samples: the first run, reading stored
-cleaned reads versus `readreplay apply`, optionally your own analysis fed both ways and KneadData.
-It reports sizes, times and the break-even number of analyses per month.
+`readreplay-bench` runs the comparison for one of your paired-end samples: the first run, reading
+stored cleaned reads versus `readreplay apply`, optionally your own analysis fed both ways and
+KneadData. It reports sizes, times and the break-even number of analyses per month.
 
 ```bash
 readreplay-bench -1 sample_R1.fastq.gz -2 sample_R2.fastq.gz -x /db/host_index -o bench_sample -t 16 \
