@@ -99,7 +99,8 @@ make install PREFIX=$CONDA_PREFIX     # or $HOME/.local without conda
 
 Decompression is the largest cost of `apply`. The release binary and the container use Intel's ISA-L
 for it; a build from source uses zlib unless told otherwise: `make static ISAL=DIR` takes ISA-L
-installed in `DIR`, `make static ZLIB=DIR` another zlib such as zlib-ng. The reads are the same with
+installed in `DIR` (`containers/build-isal.sh DIR` builds a checked release of it), and
+`make static ZLIB=DIR` another zlib such as zlib-ng. The reads are the same with
 each. `readreplay selftest` shows which library is in use.
 
 **Container:** `ghcr.io/tillrobin/readreplay` holds readreplay and all tools it runs (recipe in
@@ -342,6 +343,10 @@ Deliberate differences:
   and **all reads ended up as orphans**; KneadData 0.12.1 and later pair them correctly, as
   readreplay always has.
 - Unpaired survivors (orphans) are not recorded; tandem-repeat removal (TRF) is not supported.
+
+Use the same Trimmomatic version wherever two first runs have to agree exactly: 0.42 cut 8 of 840,000
+reads at another position than 0.39 in our test. Finished masks are not affected, because they store
+the cuts. Trimmomatic 0.42 needs Java 25.
 
 ## Masks from other host-removal tools
 

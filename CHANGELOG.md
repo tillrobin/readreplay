@@ -75,8 +75,8 @@ are refused by 0.2.x and older.
 - Reading: 1 MB blocks, reused in order and allocated once; block size and read-ahead can be set at
   compile time (`RR_BLOCK_KB`, `RR_QN`). The MD5 of the raw files runs in a thread of its own.
 - Faster decompression with Intel ISA-L in the release binary and the container. A build from source
-  uses zlib by default; `make ISAL=DIR` takes ISA-L, `make ZLIB=DIR` another zlib (e.g. zlib-ng in
-  compatibility mode).
+  uses zlib by default; `make ISAL=DIR` takes ISA-L (static or shared; 2.31.1 and 2.32.1 are tested),
+  `make ZLIB=DIR` another zlib (e.g. zlib-ng in compatibility mode).
 - Effect on real data (public runs; EPYC 7702P, exclusive node, local SSD, static builds, mean of 3;
   "before" is the state without these changes; output identical, masks readable by 0.2.0):
 

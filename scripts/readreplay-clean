@@ -192,7 +192,10 @@ if [ -z "$TRIMMO_CMD" ]; then
 fi
 read -r -a TRIMMO <<< "$TRIMMO_CMD"
 TRIMMO_VERSION=$( ("${TRIMMO[@]}" -version 2>/dev/null || true) | awk 'NR==1')
-[ -n "$TRIMMO_VERSION" ] || die "cannot run Trimmomatic ($TRIMMO_CMD -version failed)"
+if [ -z "$TRIMMO_VERSION" ]; then
+    "${TRIMMO[@]}" -version 2>&1 >/dev/null | head -n 3 >&2 || true     # e.g. a Java that is too old
+    die "cannot run Trimmomatic ($TRIMMO_CMD -version failed)"
+fi
 BT2_VERSION=$( (bowtie2 --version 2>/dev/null || true) | awk 'NR==1{print $NF}')
 [ -n "$BT2_VERSION" ] || die "cannot run bowtie2 --version"
 RR_VERSION=$(readreplay version | awk '{print $2}')
