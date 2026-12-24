@@ -1,55 +1,95 @@
 # Changelog
 
-## Unreleased
+## Unreleased (0.3.0)
 
-- Nextflow pipeline (local development): single-end and long reads. Samplesheet column `platform`
-  (`illumina` default, `ont`, `hifi`), empty `fastq_2` = single reads, `fastq_1` may be a folder.
-  Long reads run `readreplay-clean --ont/--hifi`; the minimap2 host index is built once per preset
-  from `--host_fasta` (or given as `--host_mmi_ont`/`--host_mmi_hifi`). `--mode derive` and
-  `verify` handle single reads. The samplesheet is checked before anything runs (platform,
-  fastq_2 for long reads, one platform and layout per sample, host index present). Container
-  recipe adds minimap2 2.31 and chopper 0.15.0. `nextflow lint` clean; tested with paired,
-  single-end, ONT (folder) and HiFi samples in one run, and in mode derive.
-- Long-read first run (local development, not released): `readreplay-clean --ont` and `--hifi`
-  with `-U READS` (file, list or folder) and a minimap2 index of the host.
-  - `--ont`: chopper (min. length 1000, min. mean quality 10, one thread so the read order is
-    kept), then host removal as Hostile 2 does it for long reads: `minimap2 -a --secondary=no`
-    with a `map-ont` index; a read is removed when its primary alignment is mapped. `--hifi`: no
-    read filter, minimap2 `-x map-hifi`. Defaults from a literature check (nf-core/mag and
-    nf-core/taxprofiler: min. length 1000; Hostile; Hall & Coin 2024).
-  - Options `--min-length`, `--min-quality`, `--minimap2-options`, `--chopper`; long-read output
-    names default to `raw`. The reads chopper removes are aligned in the same minimap2 run, so
-    the dehosted set is recorded as for short reads. Sanity checks against chopper's and
-    minimap2's read counts.
-  - `from-sam` skips supplementary records (minimap2), refuses secondary ones.
-  - Tests: output identical to Hostile 2.0.2 on the chopper output and to chopper | minimap2 |
-    unmapped reads; dehosted set identical to the unmapped raw reads; `--hifi` identical to
-    minimap2 -x map-hifi | unmapped reads; failure cases (110 tests pass).
-- Long reads (local development, not released), as single-end masks without a format change:
-  - `derive` finds the position of each cleaned read in its raw read with a rolling hash of its
-    first 32 bases and quality values, and checks the CRC only there. Before, the CRC was
-    recomputed at every offset (time = 5' trim x read length); with standard zlib, 2,000 synthetic
-    Nanopore-like reads took 14.3 s, now 0.7 s; same masks, short reads as fast as before, hash
-    table entries still 24 bytes (name key 96 instead of 128 bits).
-  - Folders as input: every raw or cleaned input may be a folder, read as its FASTQ files
-    (`.fastq`, `.fq`, with or without `.gz`) in natural order (`chunk_2` before `chunk_10`). For
-    `apply` and `verify` a folder stands for the files the mask records, in their order; files
-    added later are ignored, missing ones are reported. Folder plus files for one input is refused.
-  - `apply --names raw`: the raw header line unchanged, comments included (e.g. ONT `runid=`).
-  - Tests: 300 synthetic long reads in 12 chunks (up to 300 kb, homopolymers, end trims of up to
-    2,500 bases), derive + apply from a folder equal to the cleaned reads; failure cases.
-- Single-end reads (local development, not released): `readreplay-clean -U READS` runs KneadData's
-  single-end mode (Trimmomatic SE with KneadData's single-end adapter settings, bowtie2 `-U`),
-  including the dehosted set; `apply`, `verify` and `derive` take one raw input for single-end
-  masks, and `from-sam` and `join-trimmed` take `--single`. New required mask section `layout`;
-  older readreplay versions refuse single-end masks, masks of read pairs are unchanged. Tests:
-  output identical to KneadData 0.12.0 and 0.12.4 (`--unpaired`), ground truth for the dehosted set.
-- `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
-  set, refusal of a changed raw file); runs in CI and is part of the release archive.
-- README: gravlax and Cerberus under related work.
-- KneadData 0.12.4: the test suite now also runs KneadData on raw Casava 1.8 headers; the
-  output equals `readreplay-clean`, read names included (KneadData 0.12.0 could not pair such
-  headers; fixed in 0.12.1). CI uses KneadData 0.12.4. README: compatibility section updated.
+The mask format version stays 1. Masks of read pairs are still read by 0.2.0; masks of single-end
+and long reads are refused by 0.2.0 and older.
+
+### Single-end reads
+
+- `readreplay-clean -U READS` runs KneadData's single-end mode (Trimmomatic SE with KneadData's
+  single-end adapter settings, bowtie2 `-U`), including the dehosted set.
+- `apply`, `verify` and `derive` take one raw input for single-end masks; `from-sam` and
+  `join-trimmed` take `--single`.
+- Mask format: new required section `layout`, written for single-end masks only.
+- Tests: output identical to KneadData 0.12.0 and 0.12.4 (`--unpaired`), ground truth for the
+  dehosted set.
+
+### Long reads (Nanopore, PacBio HiFi)
+
+- `readreplay-clean --ont` and `--hifi` with `-U READS` (file, list or folder) and a minimap2 index
+  of the host.
+  - `--ont`: chopper (minimum length 1000, minimum mean quality 10, one thread so the read order is
+    kept), then host removal as Hostile 2 does it for long reads: `minimap2 -a --secondary=no` with a
+    `map-ont` index; a read is removed when its primary alignment is mapped.
+  - `--hifi`: no read filter, minimap2 `-x map-hifi`, same criterion.
+  - Defaults from a literature check (nf-core/mag and nf-core/taxprofiler: minimum length 1000;
+    Hostile; Hall & Coin 2024).
+  - Options `--min-length`, `--min-quality`, `--minimap2-options`, `--chopper`. Emitted reads keep
+    the raw header line by default (`--names raw`).
+  - The reads chopper removes are aligned in the same minimap2 run, so the dehosted set is recorded
+    as for short reads; `--no-dehosted` saves this. Read counts are checked against the logs of
+    chopper and minimap2.
+- `from-sam` skips supplementary records (minimap2) and refuses secondary ones.
+- Folders as input: a raw or cleaned input may be a folder, read as its FASTQ files (`.fastq`, `.fq`,
+  with or without `.gz`) in natural order (`chunk_2` before `chunk_10`). For `apply` and `verify` a
+  folder stands for the files the mask records, in their order; files added later are ignored,
+  missing ones are reported. Folder plus files for one input is refused.
+- `apply --names raw`: the raw header line unchanged, comments included (e.g. ONT `runid=`).
+- Real data: on five Nanopore runs and one PacBio HiFi run of mouse gut (public), cleaned and
+  host-free reads identical to chopper + Hostile 2.0.2 (Nanopore) and minimap2 + samtools (HiFi);
+  masks of 4 to 262 KB.
+- Tests: `--ont` identical to Hostile 2.0.2 on the chopper output and to chopper | minimap2 |
+  unmapped reads, `--hifi` to minimap2 `-x map-hifi` | unmapped reads; dehosted set identical to the
+  unmapped raw reads; `derive` and `apply` on 300 synthetic long reads in 12 files (up to 300 kb,
+  homopolymers, end trims of up to 2,500 bases); failure cases.
+
+### Nextflow pipeline
+
+- Single-end and long reads: samplesheet column `platform` (`illumina` default, `ont`, `hifi`), empty
+  `fastq_2` = single reads, `fastq_1` may be a folder for long reads. `--mode derive` and the
+  verification handle single reads.
+- Long reads run `readreplay-clean --ont/--hifi`; the minimap2 host index is built once per preset
+  from `--host_fasta`, or given as `--host_mmi_ont`/`--host_mmi_hifi`.
+- The samplesheet is checked before anything runs (platform, `fastq_2` for long reads, one platform
+  and layout per sample, host index present).
+- The container recipe adds minimap2 2.31 and chopper 0.15.0.
+- `nextflow lint` clean; tested with paired, single-end, Nanopore (folder) and HiFi samples in one
+  run, and in mode derive.
+
+### Speed
+
+- `derive` finds the position of each cleaned read in its raw read with a rolling hash of its first
+  32 bases and quality values, and checks the CRC only there. Before, the CRC was recomputed at every
+  offset (time = 5' trim x read length). With standard zlib, 2,000 synthetic Nanopore-like reads took
+  14.3 s, now 0.7 s; same masks.
+- CRC-32 with hardware support where the processor has it; the CRC-32 of gzip input is checked with it
+  instead of inside zlib. New command `readreplay selftest` compares it with zlib.
+- Faster and smaller compression of the mask sections (still ordinary zlib streams), and smaller
+  read blocks.
+- Effect of the last two points on real data (public runs; EPYC 7702P, exclusive node, static builds
+  with zlib 1.2.11, mean of 3):
+  - Read pairs, `apply` and `verify`: less CPU time (SRR3992975, about 18 M pairs: 52.2 -> 49.9 s and
+    65.3 -> 54.4 s) and memory (380 -> 291 MB and 383 -> 231 MB), but no gain in wall time: unchanged
+    for ERR2589086 (3.1 M pairs; 6.1 s and 6.9 s), longer for SRR3992975 (22.1 -> 24.0 s and
+    25.0 -> 25.9 s).
+  - Read pairs, `derive`: wall time 9.9 -> 8.5 s (ERR2589086) and 65.6 -> 36.0 s (SRR3992975), the
+    latter with higher peak memory (2026 -> 2385 MB).
+  - Nanopore (SRR40218810), `apply`: wall time 6.6 -> 5.6 s, memory 58 -> 11 MB.
+
+<!-- speed: final numbers -->
+
+### Fixes, tests and documentation
+
+- KneadData 0.12.4: the test suite now also runs KneadData on raw Casava 1.8 headers; the output
+  equals `readreplay-clean`, read names included (KneadData 0.12.0 could not pair such headers; fixed
+  in 0.12.1). CI uses KneadData 0.12.4. README: compatibility section updated.
+- `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free set,
+  refusal of a changed raw file); runs in CI and is part of the release archive.
+- `docs/format.md`: the coding of the trim values, missing until now, is described; the rule for
+  optional sections is stated exactly (bit 15 of the id).
+- README: single-end and long reads; gravlax and Cerberus under related work.
+- Help texts cover single-end and long reads.
 
 ## 0.2.0 (2026-12-18)
 
