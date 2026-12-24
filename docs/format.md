@@ -3,8 +3,10 @@
 A mask (file extension `.rrm` by convention) records how a set of raw read pairs was turned into
 cleaned read pairs: which pairs were kept, and how many bases were removed from each end of each
 kept read. Given the raw FASTQ files, the mask is enough to rebuild the cleaned reads exactly.
+Single-end and long reads use the same format, see *Single-end masks*.
 
-All integers are little-endian. "zlib" means a zlib stream (RFC 1950); writers may use any compression level and strategy, readers must accept any.
+All integers are little-endian. Each section is stored as one zlib stream (RFC 1950). Writers may
+use any compression level and strategy; readers must accept any.
 
 ## Layout
 
@@ -21,8 +23,8 @@ All integers are little-endian. "zlib" means a zlib stream (RFC 1950); writers m
 | 52 | 4 | CRC-32 of the kept R1 qualities |
 | 56 | 4 | CRC-32 of the kept R2 sequences |
 | 60 | 4 | CRC-32 of the kept R2 qualities |
-| 64 | 4 | flags (0; reserved) |
-| 68 | 4 | reserved (0) |
+| 64 | 4 | flags (reserved: written as 0, not checked by readers) |
+| 68 | 4 | reserved (likewise) |
 | 72 | 24 × *n* | section table |
 | 72 + 24*n* | 4 | CRC-32 of bytes 0 to 72 + 24*n* − 1 |
 | … | | section data, in table order, back to back |
@@ -41,25 +43,30 @@ that alter line endings or strip the eighth bit are detected.
 
 ### Sections
 
+Each id occurs at most once; the order of the sections is free.
+
 | Id | Name | Content (uncompressed) | Required |
 |---|---|---|---|
 | 1 | keep | bit field, one bit per raw pair in input order; bit *i* is `byte[i >> 3] >> (i & 7) & 1`; 1 = pair kept. Length ⌈raw pairs / 8⌉; unused high bits of the last byte are 0 | yes |
-| 2 | trim3_r1 | bases removed from the 3' end of each kept R1, in order | no (absent = all 0) |
+| 2 | trim3_r1 | bases removed from the 3' end of each kept R1, in raw order, coded as below | no (absent = all 0) |
 | 3 | trim3_r2 | same for R2 | no |
 | 4 | trim5_r1 | bases removed from the 5' end of each kept R1 | no |
 | 5 | trim5_r2 | same for R2 | no |
-| 6 | layout | 1 byte; `1` = single-end reads (readreplay 0.3 and later; absent = read pairs) | no |
-| 16 | rawfiles | tab-separated text: header `mate index size md5 name`, then one line per raw input file (`md5` is `-` if not recorded, `name` is the base name only) | no |
-| 17 | meta | UTF-8 JSON object: tool, version, method, creation time and a `provenance` object supplied by the caller (trimming steps, host index, versions) | no |
+| 6 | layout | 1 byte, value `1` = single-end reads; any other value is an error (readreplay 0.3 and later) | no (absent = read pairs) |
+| 16 | rawfiles | tab-separated text: header `mate index size md5 name`, then one line per raw input file: `mate` 1 or 2, `index` from 1 in reading order, `size` in bytes of the file as stored, `md5` of the same bytes (`-` if not recorded), `name` without folder | no |
+| 17 | meta | UTF-8 JSON object: `tool`, `tool_version`, `format_version`, `method`, `created` and `provenance`, an object supplied by the caller (trimming or filtering, host index, versions) or `null` | no |
 
-Ids with bit 15 set (`0x8000` and above) are optional extensions: readers that do not know them
-skip them. Any other unknown id is an error.
+**Trim values.** The trim sections hold one value per kept read. A value below 255 is one byte. A
+value of 255 or more is the byte 255 followed by the value as a 32-bit integer (5 bytes in all).
+
+**Unknown ids.** Ids with bit 15 set (`id & 0x8000`) are optional extensions: readers that do not
+know them skip their content, after checking its CRC-32. Any other unknown id is an error.
 
 ### Extension sections (readreplay 0.2 and later)
 
-Written by `from-sam` when every raw pair is in the alignment (as `readreplay-clean` arranges with
-`join-trimmed`, unless `--no-dehosted` is given), they let a mask rebuild the dehosted read set (see
-*Read sets* below). A reader that does not know them still rebuilds the clean set.
+Written by `from-sam` when every raw pair is in the alignment (as `readreplay-clean` arranges,
+unless `--no-dehosted` is given), they let a mask rebuild the dehosted read set (see *Read sets*
+below). A reader that does not know them still rebuilds the clean set.
 
 | Id | Name | Content (uncompressed) |
 |---|---|---|
@@ -73,9 +80,12 @@ and that the pair count in `sum_dehosted` equals raw pairs minus host pairs.
 
 A mask with the `layout` section (value 1) describes single-end reads: "pair" then means one read,
 all R2 fields of the header (bases, CRCs) are 0, the R2 trim sections are absent, `rawfiles`
-lists mate 1 only, and the R2 fields of `sum_dehosted` are 0. Because `layout` is a required id
-(below 0x8000), readers that do not know it (readreplay 0.2 and older) refuse such a mask instead
-of misreading it. Masks of read pairs do not contain the section and are unchanged.
+lists mate 1 only, and the R2 fields of `sum_dehosted` are 0. Because bit 15 of the
+`layout` id is not set, readers that do not know it (readreplay 0.2 and older) refuse such a mask
+instead of misreading it. Masks of read pairs do not contain the section and are unchanged.
+
+Long reads are stored as single-end reads. A mask holds one piece per raw read, so reads that a
+cleaning tool split cannot be recorded.
 
 ## Rebuilding a pair
 
@@ -109,5 +119,6 @@ mask, even when the raw file sizes happen to match.
 ## Raw pair order and names
 
 Raw pairs are counted in the order in which R1 and R2 are read, with several files per mate
-concatenated in the order given. Mates must share the first token of the read name, apart from a
-trailing `/1`, `/2`, `#0/1` or `#0/2`.
+concatenated in the order given; a folder stands for its FASTQ files in natural order (`run_2`
+before `run_10`), and `rawfiles` records the files, not the folder. Mates must share the first
+token of the read name, apart from a trailing `/1`, `/2`, `#0/1` or `#0/2`.
