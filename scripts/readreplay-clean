@@ -166,9 +166,13 @@ BT2_VERSION=$( (bowtie2 --version 2>/dev/null || true) | awk 'NR==1{print $NF}')
 RR_VERSION=$(readreplay version | awk '{print $2}')
 
 # adapters and trimming steps (KneadData 0.12 defaults)
-first_read_length() {   # length of the first sequence in a (gzipped) FASTQ
+first_read_length() {   # length of the first sequence in a (gzipped) FASTQ or a folder of them
     local n
-    n=$( (gzip -cdf -- "$1" 2>/dev/null || true) | head -n 2 | tail -n 1 | tr -d '\r\n' | wc -c)
+    if [ -d "$1" ]; then   # readreplay knows which file of a folder comes first
+        n=$( (readreplay apply -q --names raw - "$1" 2>/dev/null || true) | head -n 2 | tail -n 1 | tr -d '\r\n' | wc -c)
+    else
+        n=$( (gzip -cdf -- "$1" 2>/dev/null || true) | head -n 2 | tail -n 1 | tr -d '\r\n' | wc -c)
+    fi
     [ "$n" -gt 0 ] || die "cannot read the first read of $1"
     echo "$n"
 }

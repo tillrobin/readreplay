@@ -262,6 +262,12 @@ PYEOF
             fi
         done
     fi
+    # ---------- folders as input of readreplay-clean (default trimming needs the first read length) ----------
+    mkdir -p dir1 dir2; IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
+    cp "${L1[@]}" dir1/; cp "${L2[@]}" dir2/
+    expect_ok "readreplay-clean with folders for R1 and R2" readreplay-clean -1 dir1 -2 dir2 -x host -o dirs.rrm -t 2
+    [ "$(readreplay info dirs.rrm | grep -o '"checksum": "[0-9a-f]*"')" = "$(readreplay info s.rrm | grep -o '"checksum": "[0-9a-f]*"')" ] \
+        && ok "folders: same checksum as the list of files" || bad "folders: checksum differs from the list of files"
     # ---------- masks from other host-removal tools (derive) ----------
     IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
     zcat "${L1[@]}" > o_raw_1.fq; zcat "${L2[@]}" > o_raw_2.fq
