@@ -65,22 +65,42 @@ and long reads are refused by 0.2.0 and older.
   14.3 s, now 0.7 s; same masks.
 - CRC-32 with hardware support where the processor has it; the CRC-32 of gzip input is checked with it
   instead of inside zlib. New command `readreplay selftest` compares it with zlib.
-- Faster and smaller compression of the mask sections (still ordinary zlib streams), and smaller
-  read blocks.
-- Effect of the last two points on real data (public runs; EPYC 7702P, exclusive node, static builds
-  with zlib 1.2.11, mean of 3):
-  - Read pairs, `apply` and `verify`: less CPU time (SRR3992975, about 18 M pairs: 52.2 -> 49.9 s and
-    65.3 -> 54.4 s) and memory (380 -> 291 MB and 383 -> 231 MB), but no gain in wall time: unchanged
-    for ERR2589086 (3.1 M pairs; 6.1 s and 6.9 s), longer for SRR3992975 (22.1 -> 24.0 s and
-    25.0 -> 25.9 s).
-  - Read pairs, `derive`: wall time 9.9 -> 8.5 s (ERR2589086) and 65.6 -> 36.0 s (SRR3992975), the
-    latter with higher peak memory (2026 -> 2385 MB).
-  - Nanopore (SRR40218810), `apply`: wall time 6.6 -> 5.6 s, memory 58 -> 11 MB.
+- Faster and smaller compression of the mask sections (still ordinary zlib streams): on masks of 28
+  public runs 5.7 % smaller in total (single masks 12 % smaller to 2 % larger) in 10 instead of 440 s.
+- `derive` needs less than half the memory: compact name table shared by R1 and R2, lookups
+  prefetched. Masks and error checks are unchanged.
+- Reading: 1 MB blocks, reused in order and allocated once; block size and read-ahead can be set at
+  compile time (`RR_BLOCK_KB`, `RR_QN`). The MD5 of the raw files runs in a thread of its own.
+- Optional faster decompression at build time: `make ISAL=DIR` (Intel ISA-L) or `make ZLIB=DIR` (e.g.
+  zlib-ng in compatibility mode). zlib remains the default.
+- Effect on real data (public runs; EPYC 7702P, exclusive node, local SSD, static builds, mean of 3;
+  "before" is the state without these changes; output identical, masks readable by 0.2.0):
 
-<!-- speed: final numbers -->
+  | Run | Step | Before | Now, zlib | Now, ISA-L | Peak memory |
+  |---|---|---|---|---|---|
+  | SRR3992975 (18 M pairs) | `apply` | 19.8 s | 17.1 s | 8.2 s | 379 -> 253 MB |
+  | | `apply --reads dehosted` | 28.0 s | 17.0 s | 8.2 s | 379 -> 253 MB |
+  | | `verify` | 25.9 s | 17.2 s | 8.4 s | 379 -> 253 MB |
+  | | `derive` | 73.2 s | 24.0 s | 15.1 s | 2059 -> 813 MB |
+  | ERR2589086 (3.1 M pairs) | `apply` | 5.6 s | 4.8 s | 2.2 s | unchanged |
+  | | `derive` | 9.6 s | 6.1 s | 3.5 s | 412 -> 216 MB |
+  | SRR40218810 (Nanopore) | `apply` | 6.0 s | 5.5 s | 2.9 s | unchanged |
 
 ### Fixes, tests and documentation
 
+- `apply` and `from-sam` refuse an output that is one of the raw input files (also through a link).
+  Before, `apply -o raw.fq mask raw.fq` emptied the raw file and then deleted it.
+- `readreplay-clean` gives the mask its final name only after all checks: an interrupted run could leave
+  a wrong mask, and a failed rerun deleted an earlier good one.
+- Mask reader: implausible counts in a crafted mask are refused (memory errors before).
+- `from-sam`: empty reads and single bases of quality 9 no longer stop a long-read run.
+- Nextflow: lanes of one sample may have equal file names in different folders.
+- Real single-end data (public; two Ion Torrent runs, and R1 of one human and one mouse Illumina run):
+  cleaned reads identical to KneadData 0.12.0 `--unpaired`. For the host-free set, note that bowtie2
+  seeds its random generator with the read name: with other names, a few borderline reads change
+  sides (up to 0.04 % in our runs).
+- Tests: damaged gzip input, named pipes written in turns, `derive` with shuffled, duplicated, missing
+  and altered reads, several folders, Nextflow stub runs.
 - KneadData 0.12.4: the test suite now also runs KneadData on raw Casava 1.8 headers; the output
   equals `readreplay-clean`, read names included (KneadData 0.12.0 could not pair such headers; fixed
   in 0.12.1). CI uses KneadData 0.12.4. README: compatibility section updated.

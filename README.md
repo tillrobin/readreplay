@@ -97,6 +97,10 @@ make test       # synthetic data; uses bowtie2, Trimmomatic, KneadData, minimap2
 make install PREFIX=$CONDA_PREFIX     # or $HOME/.local without conda
 ```
 
+Decompression is the largest cost of `apply`. Optionally, `make static ISAL=DIR` uses Intel's ISA-L
+(installed in `DIR`) for it, `make static ZLIB=DIR` another zlib such as zlib-ng; output and masks
+stay the same. `readreplay selftest` shows which library is in use.
+
 A container recipe is in [`containers/`](containers/); the Nextflow pipeline uses it.
 
 **Try it in two minutes.** With the tools installed, the demo makes 20,000 synthetic read pairs,
