@@ -92,6 +92,14 @@ are refused by 0.2.x and older.
 
 ### Fixes, tests and documentation
 
+- Outputs that would overwrite each other (e.g. `-o` and `--stats`, `-1` and `-2`), the `--meta` file, the
+  host index, the adapter file or a log are refused before anything is written; so is a mask onto a pipe,
+  device or folder, and a new FASTQ output inside a folder that is being read.
+- `readreplay-clean`: files given with `--emit`, `--emit1`, `--emit2` get their names only after all checks,
+  so a failed run leaves none behind and keeps those of an earlier run (pipes, stdout and links are
+  written directly).
+- Raw reads with U (direct RNA) work in `from-sam` and `readreplay-clean --ont`.
+- `--chopper` without `--ont` or `--hifi` is an error.
 - `apply -1 PIPE1 -2 PIPE2`: hung at the end when the reading program (e.g. bowtie2 `-1`/`-2`) needs the
   end of one pipe before it reads the rest of the other. Each pipe is now closed as soon as it is read.
 - `readreplay-clean` gives the mask its final name only after all checks: an interrupted run could leave
