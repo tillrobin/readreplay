@@ -643,6 +643,17 @@ expect_fail "from-sam: a record without SEQ and QUAL is still refused" "no base 
 { samline 'r1#0/1' '' '*'; } > star_y.sam
 expect_fail "from-sam: an empty SEQ for a read that has bases is refused" "not an unmodified substring" readreplay from-sam --single -q -o x.rrm star.fq star_y.sam
 
+# ---------- from-sam: RNA reads with U ----------
+printf '@u1\nACGU\n+\nIIIF\n@u2\nUUAC\n+\nFIII\n@u3\nUGCA\n+\nIIII\n' > rna.fq       # minimap2 writes U as T
+{ samline 'u1#0/1' ACGT IIIF; samline 'u2#Q/1' TTAC FIII; printf 'u3#Q/1\t16\tc\t1\t9\t4M\t*\t0\t0\tTGCA\tIIII\n'; } > rna.sam
+expect_ok "from-sam: raw reads with U, T in the SAM" readreplay from-sam --single -q --names raw --emit rna.em -o rna.rrm rna.fq rna.sam
+expect_ok "...and the mask verifies (clean and dehosted)" readreplay verify -q rna.rrm rna.fq
+[ "$(sed -n 2p rna.em)" = ACGU ] && ok "...and the reads keep their U" || bad "U changed in the cleaned reads"
+{ samline 'u1#0/1' ACGA IIIF; } > rna_x.sam
+expect_fail "from-sam: another difference in a read with U is still refused" "not an unmodified substring" readreplay from-sam --single -q -o x.rrm rna.fq rna_x.sam
+{ samline 'u1#0/1' ACGN IIIF; } > rna_n.sam
+expect_fail "from-sam: U written as N (bowtie2) is refused and the reason named" "contains U" readreplay from-sam --single -q -o x.rrm rna.fq rna_n.sam
+
 # ---------- an output that is one of the raw files must be refused before it is opened ----------
 cp star.fq own.fq; ln -sf own.fq own_link.fq
 expect_fail "apply -o onto its raw input is refused" "one of the input files" readreplay apply -q --no-size-check -o own.fq star.rrm own.fq

@@ -98,11 +98,24 @@ int sam_next_pair(FILE *f, char *line[2], size_t cap[2], samrec_t s[2], uint64_t
     return 1;
 }
 
+/* bases as in the raw read; minimap2 writes U (direct RNA reads) as T */
+static int same_seq(const char *raw, const char *sam, size_t n) {
+    if (!memcmp(raw, sam, n)) return 1;
+    for (size_t i = 0; i < n; i++)
+        if (raw[i] != sam[i] && !(raw[i] == 'U' && sam[i] == 'T') && !(raw[i] == 'u' && sam[i] == 't')) return 0;
+    return 1;
+}
+
+/* added to the message when a read does not match */
+static const char *u_hint(const block_t *b, const rec_t *r) {
+    return memchr(b->d + r->s, 'U', r->sl) ? "; it contains U (RNA), which bowtie2 turns into N: use raw reads with T instead" : "";
+}
+
 static long find_exact(const block_t *b, const rec_t *r, const char *seq, const char *qual, size_t len) {
     if (len > r->sl || (!len && r->sl)) return -1;      /* SEQ missing for a read that has bases */
     const char *S = b->d + r->s, *Q = b->d + r->q;
     for (size_t o = 0; o + len <= r->sl; o++)
-        if (!memcmp(S + o, seq, len) && !memcmp(Q + o, qual, len)) return (long)o;
+        if (!memcmp(Q + o, qual, len) && same_seq(S + o, seq, len)) return (long)o;
     return -1;
 }
 
@@ -195,10 +208,10 @@ int cmd_from_sam(int argc, char **argv) {
         }
         if (scr) {
             for (int m = 0; m < nm; m++)
-                if (s[m].len != rr[m]->sl || memcmp(s[m].seq, bb[m]->d + rr[m]->s, s[m].len) ||
+                if (s[m].len != rr[m]->sl || !same_seq(bb[m]->d + rr[m]->s, s[m].seq, s[m].len) ||
                     memcmp(s[m].qual, bb[m]->d + rr[m]->q, s[m].len))
-                    die("R%d read %s in the SAM is marked as removed by trimming (#Q) but is not the full-length raw read",
-                        m + 1, s[m].name);
+                    die("R%d read %s in the SAM is marked as removed by trimming (#Q) but is not the full-length raw read%s",
+                        m + 1, s[m].name, u_hint(bb[m], rr[m]));
             int is_host = !((s[0].flag & 4) && (single || (s[1].flag & 4)));
             scr_pairs++;
             if (is_host) scr_host++;
@@ -225,7 +238,7 @@ int cmd_from_sam(int argc, char **argv) {
             long o = find_exact(bb[m], rr[m], s[m].seq, s[m].qual, s[m].len);
             if (o < 0)
                 die("R%d read %s in the SAM is not an unmodified substring of the raw read "
-                    "(quality encoding changed, or wrong raw files?)", m + 1, s[m].name);
+                    "(quality encoding changed, or wrong raw files?)%s", m + 1, s[m].name, u_hint(bb[m], rr[m]));
             off[m] = (uint32_t)o;
             len[m] = (uint32_t)s[m].len;
         }
