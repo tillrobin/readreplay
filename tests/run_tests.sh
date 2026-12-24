@@ -42,6 +42,9 @@ expect_ok "apply - (pass-through, two lanes)" readreplay apply -q -o all.fq - "$
 
 # ---------- checksums and gzip input ----------
 expect_ok "selftest: CRC-32 (accelerated and table) == zlib" readreplay selftest
+expect_ok "selftest --help" readreplay selftest --help
+grep -q '^usage' last.out && ! grep -q 'selftest ok' last.out && ok "...shows the help, not the test" || bad "selftest --help ran the test"
+expect_fail "selftest refuses arguments" "usage" readreplay selftest x
 python3 - <<'PYEOF'
 import gzip, struct, zlib
 d = open("sample_L001_R1.fastq.gz", "rb").read()
