@@ -596,6 +596,10 @@ but parts of the idea exist:
 - **Compression.** Genozip co-compresses a BAM with its FASTQ files
   ([Lan et al., 2023](https://doi.org/10.1101/2023.07.07.548069)); reference-based compressors
   store reads as differences to a genome. Neither describes a cleaning step.
+- **Edited reads as a difference to the raw file.** [Fq_delta](https://github.com/averaart/fq_delta)
+  ([Veraart et al., 2014](https://doi.org/10.14806/ej.20.0.698)) stores an edited FASTQ file as a
+  character-wise delta to the original, one delta per file, checked by the MD5 of the edited file.
+  It does no cleaning itself and knows neither read pairs nor a second read set.
 - **Store once, replay later** in another setting: [gravlax](https://github.com/COMBINE-lab/gravlax)
   keeps compact alignment evidence for single-cell RNA-seq and replays annotations and queries
   without realignment.
