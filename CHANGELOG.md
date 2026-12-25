@@ -90,6 +90,9 @@ are refused by 0.2.x and older.
   | | `derive` | 9.6 s | 6.1 s | 3.5 s | 412 -> 217 MB |
   | SRR40218810 (Nanopore) | `apply` | 6.0 s | 5.5 s | 2.9 s | unchanged |
 
+  Measured before the checksum of all raw reads (below) was added. With it `apply` takes 2 to 5 %
+  longer: 17.5 s (zlib) and 8.5 s (ISA-L) for SRR3992975.
+
 ### Fixes, tests and documentation
 
 - **Checksum of the raw reads.** The checksums of 0.2.x cover the bases and qualities of the reads

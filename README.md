@@ -21,13 +21,13 @@ pairs, Illumina single-end reads, Nanopore reads and PacBio HiFi reads.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/headline_dark.svg">
-  <img alt="Left: storage of 24 public runs, 40.7 GB of gzipped cleaned reads versus 0.16 GB of masks. Right: MetaPhlAn run time in the least favourable run, 160 s with stored cleaned reads versus 161 s with readreplay apply" src="docs/figures/headline_light.svg">
+  <img alt="Left: storage of 24 public runs, 40.7 GB of gzipped cleaned reads versus 0.16 GB of masks. Right: MetaPhlAn run time in the least favourable run, 151 s with stored cleaned reads versus 152 s with readreplay apply" src="docs/figures/headline_light.svg">
 </picture>
 
 - **260 times less storage:** 0.16 GB of masks instead of 40.7 GB of gzipped cleaned reads for
   24 public human and mouse runs (read pairs).
 - **No slowdown:** MetaPhlAn fed by `readreplay apply` ran as fast as from the stored cleaned
-  reads: 161 s instead of 160 s in the least favourable run, within 4 % in all runs tested.
+  reads: 152 s instead of 151 s in the least favourable run, within 3 % in all runs tested.
 - **Host-free reads, untrimmed,** from the same mask, for archive submission or your own
   trimming ([step 4](#4-host-removed-but-not-trimmed)).
 
@@ -406,14 +406,14 @@ three repeats in rotating order; wall-clock / CPU time:
 
 | Run | Pairs kept | stored | pipe | replay | Profiles |
 |---|---|---|---|---|---|
-| ERR2589083 (PRJEB26357) | 0.29 of 2.03 M (14 %) | 160 s / 521 s | 160 s / 520 s | 161 s / 518 s | identical |
-| ERR2589082 (PRJEB26357) | 0.98 of 2.54 M (39 %) | 190 s / 1042 s | 192 s / 1053 s | 187 s / 1033 s | identical |
-| ERR2589086 (PRJEB26357) | 2.39 of 3.11 M (77 %) | 257 s / 2150 s | 258 s / 2160 s | 253 s / 2103 s | identical |
-| ERR4330026 (PRJEB39223) | 26.6 of 27.6 M (96 %) | 1030 s / 15226 s | 1035 s / 15347 s | 987 s / 14549 s | identical |
+| ERR2589083 (PRJEB26357) | 0.29 of 2.03 M (14 %) | 151 s / 488 s | 152 s / 490 s | 152 s / 487 s | identical |
+| ERR2589082 (PRJEB26357) | 0.98 of 2.54 M (39 %) | 178 s / 935 s | 178 s / 939 s | 177 s / 923 s | identical |
+| ERR2589086 (PRJEB26357) | 2.39 of 3.11 M (77 %) | 237 s / 1933 s | 236 s / 1945 s | 235 s / 1886 s | identical |
+| ERR4330026 (PRJEB39223) | 26.6 of 27.6 M (96 %) | 921 s / 13466 s | 927 s / 13655 s | 894 s / 13079 s | identical |
 
-Compared with the stored files, the wall-clock time changed by -4.2 to +0.7 % with replay (pipe: up to +1.2 %), no more than the 1.5
-to 5.9 % between repeats: `apply` streams in parallel and supplies reads faster than MetaPhlAn
-consumes them ([`metaphlan_overhead.tsv`](docs/benchmarks/metaphlan_overhead.tsv)). On shared nodes the same
+Compared with the stored files, the wall-clock time changed by -2.9 to +0.9 % with replay (pipe:
+-0.2 to +0.6 %); repeats of one way differed by 0.4 to 2.4 %. `apply` streams in parallel and
+supplies reads faster than MetaPhlAn consumes them ([`metaphlan_overhead.tsv`](docs/benchmarks/metaphlan_overhead.tsv)). On shared nodes the same
 comparison varied by up to 20 % between ways and 70 % between repeats, so measure on an idle
 machine.
 
@@ -442,13 +442,13 @@ below). Without extra CPU time, storing never pays off:
 
 | 24 runs | `apply` with ISA-L (release binary, container) | `apply` with zlib (default from source) |
 |---|---|---|
-| CPU time relative to reading the stored files, median (range) | 0.60 (0.48 to 3.29) | 1.15 (0.93 to 6.93) |
-| Storing never pays off | 21 runs | 8 runs |
-| Break-even of the other runs, analyses per month | 60, 497 and 597 | 23 upwards (median of all 24 runs 799) |
+| CPU time relative to reading the stored files, median (range) | 0.70 (0.55 to 3.55) | 1.24 (1.00 to 7.27) |
+| Storing never pays off | 21 runs | no run |
+| Break-even of the other runs, analyses per month | 54, 357 and 401 | 22 upwards (median 494) |
 
 - **Worst case, ERR2589083** (14 % of the pairs kept): 71 MB of cleaned reads cost USD 0.0016 per
-  month. A replay takes 2.2 extra CPU seconds with ISA-L (USD 0.00003) and 5.6 with zlib (USD
-  0.00007). Storing pays off only above **60 analyses a month** (zlib: 23).
+  month. A replay takes 2.5 extra CPU seconds with ISA-L (USD 0.00003) and 6.0 with zlib (USD
+  0.00007). Storing pays off only above **54 analyses a month** (zlib: 22).
 - **Same library on both sides?** pigz decompresses with zlib. A reader with ISA-L would read the stored
   files faster too, so the zlib column is the like-for-like comparison.
 - **S3 Standard-Infrequent Access** charges USD 0.01 per GB retrieved; reading the stored file once
@@ -499,9 +499,12 @@ Dashed lines: median of all 24 runs.*
 </picture>
 
 *First run: KneadData (square) and `readreplay-clean` (circle) for the same run, logarithmic axes.
-`readreplay-clean` was 3.1 times faster in wall-clock time (median, range 1.1 to 5.0) at similar
-CPU time (median ratio 1.04, range 0.66 to 1.67), and wrote no intermediate files. KneadData's input
-preparation is not included.*
+Both with 16 threads on an exclusive node, mean of two runs. `readreplay-clean` was 2.5 times faster
+in wall-clock time (median; range 0.8 to 2.8) and used somewhat more CPU time (median ratio 1.12,
+range 0.99 to 1.67); it wrote no intermediate files. Where at least 80 % of the pairs survive it was
+2.0 to 2.8 times faster. With much host DNA the gain shrinks, and in three runs with 14 to 41 % of
+the pairs kept it was 3 to 18 % slower, because it also aligns the untrimmed reads for the host-free
+set (`--no-dehosted` skips that). KneadData's input preparation is not included.*
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/replay_cost_dark.svg">
@@ -509,11 +512,11 @@ preparation is not included.*
 </picture>
 
 *Replay cost: CPU time per 10 million raw pairs to obtain the cleaned reads, from stored gzipped files
-(square: 5 to 25 s) or with `readreplay apply` (filled circle, ISA-L: 8 to 16 s; open circle, zlib: 17
-to 33 s). Relative to the stored files, `apply` costs most where few pairs survive (PRJEB26357),
+(square: 5 to 25 s) or with `readreplay apply` (filled circle, ISA-L: 10 to 18 s; open circle, zlib: 18
+to 35 s). Relative to the stored files, `apply` costs most where few pairs survive (PRJEB26357),
 because it reads all raw reads.*
 
-In wall-clock time, `apply` was a median 4.0 times (ISA-L) or 1.9 times (zlib) as fast as reading the
+In wall-clock time, `apply` was a median 3.8 times (ISA-L) or 1.9 times (zlib) as fast as reading the
 stored files. That is not like for like: `apply` reads both mates in parallel, whereas R1 and R2 were
 decompressed one after the other.
 
