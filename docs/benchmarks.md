@@ -2,6 +2,14 @@
 
 Full methods, tables and figures behind the summary in the [README](../README.md#benchmarks).
 
+| Section | Shows |
+|---|---|
+| [Replaying does not slow an analysis down](#replaying-does-not-slow-an-analysis-down) | MetaPhlAn from stored reads, a pipe and `apply`, four runs |
+| [Cost](#cost-when-would-keeping-the-cleaned-reads-pay-off) | prices, formula and break-even per run |
+| [First run, mask size and replay cost](#first-run-mask-size-and-replay-cost) | per data set and per run, against KneadData |
+| [Host-free read set](#host-free-read-set) | extra time and mask size |
+| [Benchmark on your own server and samples](#benchmark-on-your-own-server-and-samples) | `readreplay-bench` |
+
 Public paired-end runs as served by ENA (MD5-checked), human stool and mouse gut, not host-filtered
 before upload except where noted. KneadData 0.12.0 (`--bypass-trf`) and `readreplay-clean` ran with
 the same Trimmomatic 0.39 and bowtie2 2.5.1 settings against T2T-CHM13 + HLA (human) or GRCm39

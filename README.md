@@ -401,19 +401,22 @@ storage every month, replaying costs seconds of CPU time per analysis.*
 
 Why the numbers come out this way:
 
-- **The first run is faster because the steps run at the same time, not because less is computed.**
+- **First run: faster because the steps run at the same time, not because less is computed.**
   `readreplay-clean` pipes the raw reads through Trimmomatic into one bowtie2 run and writes no
   intermediate FASTQ files; KneadData runs its steps one after the other on files. The CPU time is
-  about the same (1.12 times), the wall-clock time is not.
-- **It is slower where most pairs are removed,** because the pairs that fail trimming are aligned
-  as well, for the host-free set. `--no-dehosted` skips that.
-- **A mask is small because it stores no sequence:** one bit per raw pair, the trimmed lengths and
-  a host bit per removed pair. The reads stay in the raw files.
-- **Replaying does not slow an analysis down,** because `apply` decompresses both mates in parallel
-  and delivers reads faster than MetaPhlAn takes them.
-- **A replay can cost more CPU time than reading stored files where few pairs survive:** `apply`
-  always reads all raw reads, the stored cleaned files are small there. ISA-L decompresses about
-  twice as fast as zlib, which outweighs this in 21 of 24 runs.
+  about the same (1.12 times), the wall-clock time is not. Where most pairs are removed it is
+  slower, because the pairs that fail trimming are aligned as well, for the host-free set
+  (`--no-dehosted` skips that).
+- **Analysis: no slowdown because the analysis is the slow part, not the reads.** `apply`
+  decompresses both mates in parallel and delivers reads faster than MetaPhlAn takes them. The
+  tool waits for its own alignment, whether the reads come from a file or from `apply`.
+- **Cost: storage is paid every month, a replay only when it runs.** Kept cleaned reads cost
+  storage for every sample, analysed or not. A replay costs a few CPU seconds per analysis, and
+  with ISA-L usually fewer than decompressing the stored files, because ISA-L is about twice as
+  fast as zlib. Only where few pairs survive does `apply` need more CPU time (it always reads all
+  raw reads), and even there storing pays off only above 54 analyses per sample and month.
+- **Size: a mask stores no sequence.** It holds one bit per raw pair, the trimmed lengths and a
+  host bit per removed pair. The reads stay in the raw files.
 
 Methods, per-run tables and the other figures (mask sizes, MetaPhlAn, replay cost, break-even,
 host-free set): [`docs/benchmarks.md`](docs/benchmarks.md).
