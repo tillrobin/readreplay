@@ -345,5 +345,29 @@ same "...and raw R1 is untouched" own/r1.gz sample_L001_R1.fastq.gz
 same "...and raw R2 is untouched" own/r2.gz sample_L001_R2.fastq.gz
 same "...and the mask is untouched" own/s.rrm own/keep.rrm
 
+# standard output and pipes that are also given by name; SAM on standard input; outputs behind links
+MSG="two outputs are the same file"
+mkdir -p col2; printf '@a\nACGT\n+\nIIII\n@b\nGGCC\n+\nFFFF\n' > col2/R1.fq; printf '@a\nTTTT\n+\nIIII\n@b\nAAAA\n+\nFFFF\n' > col2/R2.fq
+printf 'a#0/1\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII\na#0/2\t4\t*\t0\t0\t*\t*\t0\t0\tTTTT\tIIII\n' > col2/aln.sam; cp col2/aln.sam col2/aln.keep
+readreplay derive -q -o col2/m.rrm col2/R1.fq col2/R2.fq col2/R1.fq col2/R2.fq
+sameout() { readreplay apply -q -1 - -2 col2/out.fq col2/m.rrm col2/R1.fq col2/R2.fq > col2/out.fq; }
+expect_fail "apply: -1 on stdout and -2 in the file stdout goes to are refused" "$MSG" sameout
+mkfifo col2/pipe
+expect_fail "apply: -1 and -2 into one named pipe are refused" "$MSG" timeout 20 readreplay apply -q -1 col2/pipe -2 col2/pipe col2/m.rrm col2/R1.fq col2/R2.fq
+fd1() { readreplay apply -q -1 /dev/fd/1 -2 /dev/fd/1 col2/m.rrm col2/R1.fq col2/R2.fq | cat > /dev/null; return "${PIPESTATUS[0]}"; }
+expect_fail "apply: -1 and -2 both as /dev/fd/1 are refused" "$MSG" fd1
+expect_ok "...but both mates may go to /dev/null" readreplay apply -q -1 /dev/null -2 /dev/null col2/m.rrm col2/R1.fq col2/R2.fq
+for o in "-o col2/x.rrm --emit col2/aln.sam" "-o col2/aln.sam" "-o col2/x.rrm --stats col2/aln.sam"; do
+    samin() { readreplay from-sam -q $o col2/R1.fq col2/R2.fq < col2/aln.sam; }
+    expect_fail "from-sam: the SAM on standard input is refused as output ($o)" "read from standard input" samin
+done
+same "...and the SAM is untouched" col2/aln.sam col2/aln.keep
+sed 's/GGCC/GGCA/' col2/R1.fq > col2/W1.fq; echo previous > col2/t.fq; ln -s t.fq col2/l.fq
+expect_fail "apply through a link with changed raw reads fails" "emptied incomplete output" readreplay apply -q -o col2/l.fq col2/m.rrm col2/W1.fq col2/R2.fq
+[ -L col2/l.fq ] && [ ! -s col2/t.fq ] && ok "...the link stays and the file behind it holds no invalid reads" || bad "invalid reads were left behind the link"
+echo keep > col2/old.fq
+expect_fail "apply with a wrong raw file name fails" "cannot read|cannot open" readreplay apply -q -o col2/old.fq col2/m.rrm col2/nope.fq col2/R2.fq
+[ "$(cat col2/old.fq)" = keep ] && ok "...and an output of an earlier run is untouched" || bad "an earlier output was emptied by a wrong file name"
+
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]

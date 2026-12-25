@@ -195,6 +195,7 @@ char *rawfiles_tsv(pairs_t *P, int with_md5);
 void refuse_input_as_output(const char *out, const char *spec);
 void refuse_file_as_output(const char *out, const char *file);
 void check_output(const char *out, int dash_is_stdout);
+void refuse_stdin_as_output(const char *out);
 void refuse_same_output(const char *const *out, int n);
 char *build_meta(const char *method, int argc, char **argv, const char *user_meta_path);
 

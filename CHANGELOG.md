@@ -16,6 +16,13 @@
   refused; the temporary mask is a new file of its own (a raw file named `MASK.tmp<number>` was
   replaced); `--stats -` and `--stats FOLDER` are refused; a mask whose name contains `;` is no longer
   overwritten by `apply -o`; `readreplay-bench` writes only into a new or empty folder.
+- Fixed, data loss with unusual command lines: `from-sam` with the SAM on standard input
+  (`< aln.sam`) replaced or emptied that file when it was also given as `-o`, `--emit` or `--stats`;
+  `apply -1 - -2 out.fq > out.fq`, `-1` and `-2` into one named pipe or both as `/dev/fd/1` gave
+  overwritten or mixed mates with exit code 0. Both are refused.
+- Fixed: a failed `apply` removed an output that was a link and left the invalid reads in the file
+  behind it; the link is kept and the file emptied. `apply` opens the raw files before the output,
+  so a wrong file name no longer empties the output of an earlier run.
 - Fixed: a crafted mask with false counts could read or write outside memory; it is refused.
 - `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
   set, refusal of a changed raw file); runs in CI and is part of the release archive.
