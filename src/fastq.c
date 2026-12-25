@@ -219,7 +219,7 @@ static int gz_more(src_t *s, uint8_t *to, size_t room, size_t *made) {
     z->avail_out = (uint32_t)room;
     const int r = isal_inflate(z);
     *made = room - z->avail_out;
-    if (z->avail_in > s->in_pos + avail) die("internal: decompressor position in %s", s->sf->path);
+    if (z->avail_in > s->in_pos + avail) die("corrupt gzip data in %s (invalid deflate data)", s->sf->path);
     const int moved = z->avail_in != avail;
     s->in_pos += avail - z->avail_in;         /* backwards if ISA-L hands back bytes of an earlier call */
     if (r < 0 || r == ISAL_NEED_DICT) die("corrupt gzip data in %s (invalid deflate data)", s->sf->path);
@@ -504,7 +504,7 @@ typedef struct {
     char *const *names;
     int ne, nn;
     uint8_t *isdir, *memo, *has;
-    int *pick;
+    int *pick, *lim;          /* lim[i]: first index after i whose name already occurs in names[i..] before it */
 } assign_t;
 static int assign_has(assign_t *A, int e, int i) {
     uint8_t *h = &A->has[(size_t)e * (size_t)A->nn + (size_t)i];
@@ -520,10 +520,7 @@ static int assign_ways(assign_t *A, int e, int i) {
         if (i < A->nn && (w = assign_ways(A, e + 1, i + 1))) pick = 1;
     } else {
         for (int k = 1; i + k <= A->nn - (A->ne - e - 1) && w < 2; k++) {
-            const char *nm = A->names[i + k - 1];
-            int twice = 0;
-            for (int j = i; j < i + k - 1 && !twice; j++) twice = !strcmp(nm, A->names[j]);
-            if (twice || !assign_has(A, e, i + k - 1)) break;
+            if (i + k - 1 >= A->lim[i] || !assign_has(A, e, i + k - 1)) break;
             const int sub = assign_ways(A, e + 1, i + k);
             if (sub && !pick) pick = k;
             w += sub;
@@ -573,6 +570,13 @@ char *spec_expand(const char *spec, char *const *names, int nnames) {
             A.has = xcalloc(cells, 1);
             A.pick = xcalloc(cells, sizeof *A.pick);
             for (int e = 0; e < A.ne; e++) A.isdir[e] = (uint8_t)is_dir(A.ent[e]);
+            A.lim = xmalloc((size_t)(nnames + 1) * sizeof *A.lim);
+            A.lim[nnames] = nnames;
+            for (int i = nnames - 1; i >= 0; i--) {
+                int j = i + 1;
+                while (j < A.lim[i + 1] && strcmp(names[i], names[j])) j++;
+                A.lim[i] = j;
+            }
             const int found = assign_ways(&A, 0, 0);
             if (!found) die("the folders and files given do not hold the raw files the mask records, in its order (%d file(s), first %s)", nnames, names[0]);
             if (found > 1) die("the raw files the mask records fit the folders given in more than one way (a file was added?); give the files instead of the folders");
@@ -592,6 +596,7 @@ char *spec_expand(const char *spec, char *const *names, int nnames) {
             free(A.memo);
             free(A.has);
             free(A.pick);
+            free(A.lim);
             buf_byte(&o, 0);
             return (char *)o.d;
         }

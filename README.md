@@ -101,7 +101,9 @@ Decompression is the largest cost of `apply`. The release binary and the contain
 for it; a build from source uses zlib unless told otherwise: `make static ISAL=DIR` takes ISA-L
 installed in `DIR` (`containers/build-isal.sh DIR` builds a checked release of it), and
 `make static ZLIB=DIR` another zlib such as zlib-ng. The reads are the same with
-each. `readreplay selftest` shows which library is in use.
+each, and both check the CRC-32 and length of every gzip member. In rare cases ISA-L accepts a
+damaged file whose data are still intact and which zlib refuses (1 of about 5,400 single-bit flips
+in a test). `readreplay selftest` shows which library is in use.
 
 **Container:** `ghcr.io/tillrobin/readreplay` holds readreplay and all tools it runs (recipe in
 [`containers/`](containers/)); the [Nextflow pipeline](#nextflow-pipeline) uses it.
@@ -133,23 +135,35 @@ Raw reads are FASTQ files, gzipped or not. Steps 1 to 4 show read pairs.
 ```bash
 bowtie2-build host.fa host_index      # once per host genome (or use a ready-made index)
 
-readreplay-clean -1 sample_R1.fastq.gz -2 sample_R2.fastq.gz \
+readreplay-clean -1 R1.fastq.gz -2 R2.fastq.gz \
     -x host_index -o sample.rrm -t 8
 ```
+
+`host.fa` is the genome of the host, for example human T2T-CHM13 (the benchmarks below add the HLA
+sequences, as Hostile's human index does) or mouse GRCm39 from NCBI or Ensembl. A bowtie2 index you
+already use for KneadData works as it is.
 
 This runs Trimmomatic and bowtie2 with KneadData's defaults and writes only `sample.rrm` and the
 two tools' logs. To profile in the same pass, emit the cleaned pairs as well:
 
 ```bash
+set -o pipefail      # so that a failed readreplay-clean makes the whole line fail
 readreplay-clean -1 R1.fastq.gz -2 R2.fastq.gz -x host_index -o sample.rrm -t 8 --emit - \
   | metaphlan --input_type fastq --nproc 8 -o sample_profile.tsv
 ```
+
+If the line fails, discard the profile: the tool behind the pipe may have received only part of the
+reads. No mask is written then.
+
+**Keep the raw files.** A mask is worthless without the raw reads it was made from: back them up,
+and do not rename reads or recompress the files carelessly (`verify` compares sizes and MD5).
 
 Several lanes per sample: `-1 'L001_R1.fastq.gz;L002_R1.fastq.gz' -2 'L001_R2.fastq.gz;L002_R2.fastq.gz'`.
 
 ### 2. Later analyses: replay
 
 ```bash
+set -o pipefail
 # straight into a tool that reads from standard input (pairs interleaved)
 readreplay apply sample.rrm R1.fastq.gz R2.fastq.gz | metaphlan --input_type fastq ...
 readreplay apply sample.rrm R1.fastq.gz R2.fastq.gz | bowtie2 -x genome --interleaved - ...
@@ -175,7 +189,9 @@ readreplay derive -o sample.rrm R1.fastq.gz R2.fastq.gz \
 readreplay verify sample.rrm R1.fastq.gz R2.fastq.gz   # checksums + MD5 of the raw files
 ```
 
-The cleaned files may be in any order, and reads may have been trimmed at either end. Other tools:
+The cleaned files may be in any order, and reads may have been trimmed at either end. Delete them
+only after `verify` has ended with exit code 0. Output of KneadData 0.12.0 from headers with a space
+(Casava, ENA) needs `derive --name-style kneaddata`. Other tools:
 see [Masks from other host-removal tools](#masks-from-other-host-removal-tools).
 
 ### 4. Host removed, but not trimmed
@@ -329,10 +345,15 @@ With `-profile conda`, the tools come from Bioconda and readreplay itself must b
 
 `readreplay-clean` reproduces KneadData 0.12 with `--bypass-trf`. With KneadData 0.12.4, the
 current Bioconda version, the paired output is byte-identical apart from order, read names
-included, for Casava 1.8, ENA-style and plain headers (checked in the test suite). With KneadData
-0.12.0, used for the benchmarks below, reads, sequences and qualities are identical as well; only
-the read names differ where headers contain a space (0.12.0 replaces it with `.`, 0.12.1 and later
-keep the first word, as readreplay does). Settings:
+included, for Casava 1.8, ENA-style and plain headers (checked in the test suite).
+
+Two header styles are exceptions. bowtie2 draws its random choices from the read name, and
+readreplay always aligns `name#0/1` and `name#0/2`. KneadData aligns another name when the headers
+already end in `/1` and `/2` (all versions), and, in 0.12.0 only, when they contain a space (it
+becomes `.`; 0.12.1 and later keep the first word, as readreplay does). A few reads at the limit of
+being aligned to the host can then be classed differently. With headers cut to the first word, as
+for the benchmarks below, KneadData 0.12.0 gave the identical reads, sequences and qualities in all
+24 runs. Settings:
 
 - Trimmomatic `PE -phred33` with `MINLEN:60 ILLUMINACLIP:NexteraPE-PE.fa:2:30:10:8:TRUE
   SLIDINGWINDOW:4:20 MINLEN:<50 % of the first read length>` (`--sequencer-source` as in KneadData).
@@ -389,8 +410,9 @@ before upload except where noted. KneadData 0.12.0 (`--bypass-trf`) and `readrep
 the same Trimmomatic 0.39 and bowtie2 2.5.1 settings against T2T-CHM13 + HLA (human) or GRCm39
 (mouse), each with 16 threads on the same node.
 
-First-run and MetaPhlAn times were measured with readreplay 0.1. Mask sizes and replay cost were
-measured with 0.3.0 on an exclusive node (AMD EPYC 7702P, local SSD, mean of 3 repeats). "Reading the
+All times and sizes were measured with readreplay 0.3.0 (host-free set recorded, the default) on
+an exclusive node (AMD EPYC 7702P, local SSD; mean of 2 repeats for the first run, of 3 otherwise).
+For KneadData the headers were cut to the first word beforehand; that step is not timed. "Reading the
 stored files" there means `pigz -p 1 -dc` of the gzipped cleaned R1 and R2. Per-run values:
 [`docs/benchmarks/public_runs.tsv`](docs/benchmarks/public_runs.tsv); figures:
 [`docs/figures/make_figures.py`](docs/figures/make_figures.py).
@@ -499,7 +521,8 @@ Dashed lines: median of all 24 runs.*
 </picture>
 
 *First run: KneadData (square) and `readreplay-clean` (circle) for the same run, logarithmic axes.
-Both with 16 threads on an exclusive node, mean of two runs. `readreplay-clean` was 2.5 times faster
+Both with 16 threads on an exclusive node, mean of two runs, readreplay 0.3.0 with its defaults.
+`readreplay-clean` was 2.5 times faster
 in wall-clock time (median; range 0.8 to 2.8) and used somewhat more CPU time (median ratio 1.12,
 range 0.99 to 1.67); it wrote no intermediate files. Where at least 80 % of the pairs survive it was
 2.0 to 2.8 times faster. With much host DNA the gain shrinks, and in three runs with 14 to 41 % of

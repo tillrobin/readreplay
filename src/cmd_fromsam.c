@@ -174,10 +174,11 @@ int cmd_from_sam(int argc, char **argv) {
         for (int k = optind; k < argc; k++) refuse_input_as_output(outs[i], argv[k]);
         refuse_file_as_output(outs[i], meta);
         if (strcmp(samp, "-")) refuse_file_as_output(outs[i], samp);
+        else refuse_stdin_as_output(outs[i]);
         check_output(outs[i], i >= 2);
     }
-    refuse_same_output(outs, 5);
     if (e1 && !strcmp(e1, "-") && !strcmp(e2, "-")) die("-1 and -2 cannot both be stdout; use --emit for interleaved pairs");
+    refuse_same_output(outs, 5);
     check_mask_output(out);
     writer_t W;
     writer_open(&W, emit, e1, e2, names, emit || e1);

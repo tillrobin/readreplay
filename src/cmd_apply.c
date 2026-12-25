@@ -260,17 +260,17 @@ static int run(int argc, char **argv, int verify) {
 
     const char *outs[4] = { stats, o0, o1, o2 };
     for (int i = 0; i < 4; i++) check_output(outs[i], i > 0);
-    refuse_same_output(outs, 4);
     if (o1 && !strcmp(o1, "-") && !strcmp(o2, "-")) die("-1 and -2 cannot both be stdout; use -o for interleaved pairs");
+    refuse_same_output((const char *[]){ stats, verify || o1 || o0 ? o0 : "-", o1, o2 }, 4);
     for (int i = 0; i < 4; i++) {
         refuse_input_as_output(outs[i], spec1);
         refuse_input_as_output(outs[i], spec2);
         if (!all) refuse_file_as_output(outs[i], mpath);
     }
+    pairs_t P;                                        /* raw files first: a wrong name must not empty an earlier output */
+    pairs_open(&P, spec1, spec2, want_md5);
     writer_t W;
     writer_open(&W, o0, o1, o2, names, !verify);
-    pairs_t P;
-    pairs_open(&P, spec1, spec2, want_md5);
     const block_t *b1, *b2;
     const rec_t *r1, *r2;
     uint64_t k = 0, j = 0, nout = 0, bases_in = 0, bases[2] = { 0, 0 };

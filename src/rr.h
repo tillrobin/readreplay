@@ -240,6 +240,7 @@ void refuse_input_as_output(const char *out, const char *spec);
 void refuse_same_output(const char *const *out, int n);
 void refuse_file_as_output(const char *out, const char *file);
 void check_output(const char *out, int dash_is_stdout);
+void refuse_stdin_as_output(const char *out);
 int json_object_valid(const char *s);
 mode_t rr_umask(void);
 void check_mask_output(const char *path);

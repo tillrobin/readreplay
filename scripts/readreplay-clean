@@ -174,7 +174,13 @@ for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS" "$TLOG" "$BLOG"; do
     [ -n "$o" ] && [ "$o" != - ] || continue
     [ ! -d "$o" ] || die "output $o is a folder; give a file"
     [ ! -L "$o" ] || [ -e "$o" ] || die "output $o is a link to a file that does not exist; give the file itself"
-    [ -f "$o" ] || [ ! -e "$o" ] || continue           # pipes, /dev/null
+    if [ -e "$o" ] && [ ! -f "$o" ]; then              # pipes, /dev/null: no input check, but one pipe cannot take two outputs
+        if [ ! -c "$o" ]; then
+            for p in "${OUTS[@]:-}"; do [ -z "$p" ] || [ ! "$o" -ef "$p" ] || die "two outputs are the same file: $o"; done
+            OUTS+=("$o")
+        fi
+        continue
+    fi
     for f in "${F1[@]}" "${F2[@]}" "$IDX" "$IDX".*bt2 "$IDX".*bt2l "$ADAPTERS"; do
         if [ -d "$f" ]; then
             case "$o" in *.fastq|*.fq|*.fastq.gz|*.fq.gz)
@@ -296,18 +302,21 @@ W=$(mktemp -d "$TMPD/readreplay-clean.XXXXXX") || die "cannot create temporary d
 # after all checks. A run that is interrupted (a step may see the end of its input and finish normally) thus
 # never leaves a wrong mask, and no existing file can have the temporary name.
 # The same for the emitted reads and the --stats file, so that a failed run leaves none behind. Stdout, pipes,
-# devices and links are written directly.
+# devices and links to them are written directly.
 STAGEDIRS=() STAGED=() STAGEDAS=() STAGE=""
 stagedir() {     # sets SD to a new private folder in folder $1 (same file system: renaming is atomic)
     SD=$(mktemp -d "$1/.readreplay-clean.XXXXXX") || die "cannot create a temporary folder in $1"
     STAGEDIRS+=("$SD")
 }
 stage_emit() {   # sets E to the name from-sam writes for output $1
+    local t=$1
     E=$1
     case "$1" in ''|-|/dev/*|/proc/*) return 0 ;; esac
-    if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; } || [ ! -w "$(dirname -- "$1")" ]; then return 0; fi
-    stagedir "$(dirname -- "$1")"
-    E=$SD/reads; STAGED+=("$1"); STAGEDAS+=("$E")
+    if [ -L "$1" ] && [ -f "$1" ]; then t=$(readlink -f -- "$1") || return 0; fi     # a link to a file: replace the file, keep the link
+    case "$t" in /dev/*|/proc/*) return 0 ;; esac
+    if [ -L "$t" ] || { [ -e "$t" ] && [ ! -f "$t" ]; } || [ ! -w "$(dirname -- "$t")" ]; then return 0; fi
+    stagedir "$(dirname -- "$t")"
+    E=$SD/reads; STAGED+=("$t"); STAGEDAS+=("$E")
 }
 publish() {      # all checks passed: final names; the mask last, it is the sign that the run succeeded
     local i

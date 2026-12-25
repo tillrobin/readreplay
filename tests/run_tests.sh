@@ -214,6 +214,11 @@ for d in $(seq 10 29); do mkdir -p many/d$d; for j in 0 1 2 3 4; do printf '@r_%
 cat many/d*/c*.fq > many/all.fq; spec=$(printf 'many/d%s;' $(seq 10 29))
 readreplay derive -q -o many.rrm "$spec" many/all.fq
 timeout 20 readreplay verify -q many.rrm "$spec" && ok "20 folders with 5 equally named files each are resolved quickly" || bad "20 folders with equal file names: failed or took more than 20 s"
+# two folders with thousands of equally named files
+mkdir -p big/d1; for i in $(seq 3000); do printf '@r%s\nACGT\n+\nIIII\n' "$i" > big/d1/f$i.fq; done
+mkdir -p big/d2; for i in $(seq 3000); do sed 's/^@r/@s/' big/d1/f$i.fq > big/d2/f$i.fq; done
+readreplay derive -q -o big.rrm 'big/d1;big/d2' 'big/d1;big/d2'
+timeout 15 readreplay verify -q big.rrm 'big/d1;big/d2' && ok "2 folders with 3000 equally named files each are resolved quickly" || bad "2 folders with 3000 equal file names: failed or took more than 15 s"
 rm many/d29/c4.fq
 timeout 20 readreplay verify -q many.rrm "$spec" 2> many.err; [ $? -eq 1 ] && grep -q "do not hold" many.err && ok "...and a missing file is reported quickly" || bad "20 folders, one file missing"
 # two empty named pipes, read in either order
@@ -566,6 +571,12 @@ PYEOF
             --emit1 bt_1.fq --emit2 bt_2.fq
         [ "$(find . -maxdepth 1 \( -name 'bt.rrm*' -o -name 'bt_*' \))" = ./bt_2.fq ] && [ "$(cat bt_2.fq)" = earlier ] \
             && ok "...leaves no mask and no emitted reads, and an earlier file as it was" || bad "failed run left: $(ls bt.rrm* bt_*)"
+        mkdir -p btl; echo earlier > btl/target.fq; ln -s target.fq btl/link.fq
+        expect_fail "the same with --emit through a link" "Trimmomatic read 9" readreplay-clean -1 "$R1" -2 "$R2" -x host -o btl/bt.rrm -t 2 \
+            --trimmomatic ./badtrim --adapters "$(find "$(dirname "$TRIMMOMATIC_JAR")/adapters" /usr/share/trimmomatic -name NexteraPE-PE.fa 2> /dev/null | head -1)" \
+            --emit btl/link.fq
+        [ "$(cat btl/target.fq)" = earlier ] && [ -L btl/link.fq ] && [ -z "$(ls -A btl | grep -v -e '^target.fq$' -e '^link.fq$' -e '\.log$')" ] \
+            && ok "...the file behind the link is as it was" || bad "failed run through a link left: $(ls -A btl)"
     fi
     ln -sf lk_target.fq lk.fq
     expect_fail "--emit to a link whose file does not exist is refused" "link to a file that does not exist" readreplay-clean -1 "$R1" -2 "$R2" -x host -o lk.rrm -t 2 --emit lk.fq
@@ -896,6 +907,30 @@ mkfifo col/pipe
 expect_fail "derive: a mask instead of a pipe or device is refused" "not a regular file" readreplay derive -q -o col/pipe star.fq star.fq
 expect_fail "derive: a folder as mask is refused" "is a folder" readreplay derive -q -o col star.fq star.fq
 [ -p col/pipe ] && ok "...and the pipe is still one" || bad "the pipe was replaced"
+# standard output and pipes that are also given by name; SAM on standard input; outputs behind links
+mkdir -p col2; printf '@a\nACGT\n+\nIIII\n@b\nGGCC\n+\nFFFF\n' > col2/R1.fq; printf '@a\nTTTT\n+\nIIII\n@b\nAAAA\n+\nFFFF\n' > col2/R2.fq
+printf 'a#0/1\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII\na#0/2\t4\t*\t0\t0\t*\t*\t0\t0\tTTTT\tIIII\n' > col2/aln.sam; cp col2/aln.sam col2/aln.keep
+readreplay derive -q -o col2/m.rrm col2/R1.fq col2/R2.fq col2/R1.fq col2/R2.fq
+sameout() { readreplay apply -q -1 - -2 col2/out.fq col2/m.rrm col2/R1.fq col2/R2.fq > col2/out.fq; }
+expect_fail "apply: -1 on stdout and -2 in the file stdout goes to are refused" "$MSG" sameout
+mkfifo col2/pipe
+expect_fail "apply: -1 and -2 into one named pipe are refused" "$MSG" timeout 20 readreplay apply -q -1 col2/pipe -2 col2/pipe col2/m.rrm col2/R1.fq col2/R2.fq
+fd1() { readreplay apply -q -1 /dev/fd/1 -2 /dev/fd/1 col2/m.rrm col2/R1.fq col2/R2.fq | cat > /dev/null; return "${PIPESTATUS[0]}"; }
+expect_fail "apply: -1 and -2 both as /dev/fd/1 are refused" "$MSG" fd1
+for o in "-o col2/x.rrm --emit col2/aln.sam" "-o col2/aln.sam" "-o col2/x.rrm --stats col2/aln.sam"; do
+    samin() { readreplay from-sam -q $o col2/R1.fq col2/R2.fq < col2/aln.sam; }
+    expect_fail "from-sam: the SAM on standard input is refused as output (${o##* --}${o%%col2*})" "read from standard input" samin
+done
+same "...and the SAM is untouched" col2/aln.sam col2/aln.keep
+sed 's/GGCC/GGCA/' col2/R1.fq > col2/W1.fq; echo previous > col2/t.fq; ln -s t.fq col2/l.fq
+expect_fail "apply through a link with changed raw reads fails" "emptied incomplete output" readreplay apply -q -o col2/l.fq col2/m.rrm col2/W1.fq col2/R2.fq
+[ -L col2/l.fq ] && [ ! -s col2/t.fq ] && ok "...the link stays and the file behind it holds no invalid reads" || bad "invalid reads were left behind the link"
+tostdout() { readreplay apply -q -o /dev/stdout col2/m.rrm col2/W1.fq col2/R2.fq > col2/so.fq; }
+expect_fail "apply -o /dev/stdout with changed raw reads fails" "does not match" tostdout
+[ ! -s col2/so.fq ] && [ -e /dev/stdout ] && ok "...the file holds no invalid reads and /dev/stdout is still there" || bad "invalid reads left in the file, or /dev/stdout removed"
+echo keep > col2/old.fq
+expect_fail "apply with a wrong raw file name fails" "cannot read" readreplay apply -q -o col2/old.fq col2/m.rrm col2/nope.fq col2/R2.fq
+[ "$(cat col2/old.fq)" = keep ] && ok "...and an output of an earlier run is untouched" || bad "an earlier output was emptied by a wrong file name"
 mkdir -p col/raw; cp star.fq col/raw/a.fastq
 expect_fail "apply: a new FASTQ file in the input folder is refused (it would be read as input)" "in the input folder" readreplay apply -q -o col/raw/new.fastq - col/raw
 expect_fail "from-sam: --emit into the input folder is refused" "in the input folder" readreplay from-sam --single -q -o col/b.rrm --emit col/raw/new.fastq col/raw star.sam

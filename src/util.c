@@ -30,8 +30,26 @@ void die(const char *fmt, ...) {
     vfprintf(stderr, fmt, a);
     fputc('\n', stderr);
     va_end(a);
-    for (int i = 0; i < rr_nout; i++)
-        if (rr_out[i] && !unlink(rr_out[i])) fprintf(stderr, "readreplay %s: removed incomplete output %s\n", rr_cmd, rr_out[i]);
+    int emptied = 0;
+    for (int i = 0; i < rr_nout; i++) {
+        /* a link (also /dev/stdout) is kept and the file behind it emptied: removing the link would leave
+         * the incomplete reads in that file */
+        struct stat l;
+        if (!rr_out[i] || lstat(rr_out[i], &l)) continue;
+        if (S_ISLNK(l.st_mode)) {
+            struct stat t;
+            if (!stat(rr_out[i], &t) && S_ISREG(t.st_mode) && !truncate(rr_out[i], 0)) {
+                fprintf(stderr, "readreplay %s: emptied incomplete output %s\n", rr_cmd, rr_out[i]);
+                emptied = 1;
+            }
+        } else if (S_ISREG(l.st_mode) && !unlink(rr_out[i])) {
+            fprintf(stderr, "readreplay %s: removed incomplete output %s\n", rr_cmd, rr_out[i]);
+        }
+    }
+    if (emptied) {            /* exit() would flush buffered reads into the emptied file */
+        fflush(stderr);
+        _exit(1);
+    }
     exit(1);
 }
 
@@ -174,6 +192,12 @@ void refuse_file_as_output(const char *out, const char *file) {
 
 /* An output path that would not be the file it seems to be: a link to a file that does not exist yet (another
  * output may be that file), a folder, or '-' where it does not stand for stdout. NULL = not given. */
+/* a file that is read from standard input (< aln.sam) must not be an output either */
+void refuse_stdin_as_output(const char *out) {
+    struct stat so, si;
+    if (!out || !strcmp(out, "-") || fstat(STDIN_FILENO, &si) || !S_ISREG(si.st_mode)) return;
+    if (!stat(out, &so) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is the file read from standard input", out);
+}
 void check_output(const char *out, int dash_is_stdout) {
     struct stat l, s;
     if (!out) return;
@@ -255,12 +279,15 @@ void refuse_same_output(const char *const *out, int n) {
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < i; j++) {
             struct stat a, b;
-            if (!out[i] || !out[j] || !strcmp(out[i], "-") || !strcmp(out[j], "-")) continue;
-            const int ea = !stat(out[i], &a), eb = !stat(out[j], &b);
+            if (!out[i] || !out[j]) continue;
+            /* "-" is standard output, which can be a file or pipe that is also given by name (> out.fq,
+             * /dev/fd/1). Only character devices (/dev/null, a terminal) may take two outputs. */
+            const int ea = strcmp(out[i], "-") ? !stat(out[i], &a) : !fstat(STDOUT_FILENO, &a);
+            const int eb = strcmp(out[j], "-") ? !stat(out[j], &b) : !fstat(STDOUT_FILENO, &b);
             int same = 0;
             if (ea && eb) {
-                same = S_ISREG(a.st_mode) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
-            } else if (!ea && !eb && !strcmp(base_name(out[i]), base_name(out[j]))) {
+                same = !S_ISCHR(a.st_mode) && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+            } else if (!ea && !eb && strcmp(out[i], "-") && !strcmp(base_name(out[i]), base_name(out[j]))) {
                 char *d = xstrdup(out[j]), *s = strrchr(d, '/');
                 if (s) s[s == d] = 0;
                 same = in_folder(out[i], s ? d : ".");

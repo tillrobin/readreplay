@@ -31,8 +31,8 @@ jobs:
         with:
           context: .
           file: containers/Dockerfile
-          push: ${{ env.PUBLISH == 'true' }}
-          load: ${{ env.PUBLISH != 'true' }}
+          push: false          # published below, after the smoke test
+          load: true
           tags: |
             ghcr.io/${{ github.repository }}:${{ steps.v.outputs.tag }}
             ghcr.io/${{ github.repository }}:latest
@@ -42,6 +42,11 @@ jobs:
           docker run --rm "$img" readreplay version
           docker run --rm "$img" readreplay selftest | grep 'decompressed by ISA-L'
           docker run --rm "$img" bash -c 'readreplay-clean --version && readreplay-bench --version && bowtie2 --version | head -1 && trimmomatic -version && minimap2 --version && chopper --version'
+      - name: Publish (only after the smoke test)
+        if: env.PUBLISH == 'true'
+        run: |
+          docker push ghcr.io/${{ github.repository }}:${{ steps.v.outputs.tag }}
+          docker push ghcr.io/${{ github.repository }}:latest
 
   static-binary:
     runs-on: ubuntu-latest

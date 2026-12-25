@@ -95,6 +95,25 @@ are refused by 0.2.x and older.
 
 ### Fixes, tests and documentation
 
+- **Outputs, once more** (found by an outside review; the first three also in 0.2.x):
+  - `from-sam` with the SAM on standard input (`< aln.sam`) accepted that file as `-o`, `--emit` or
+    `--stats` and replaced or emptied it. Refused now.
+  - `apply -1 - -2 out.fq > out.fq`, `-1` and `-2` into one named pipe, or both as `/dev/fd/1`,
+    gave overwritten or mixed mates with exit code 0. Standard output and pipes are now compared
+    like files; only character devices such as `/dev/null` may take two outputs.
+  - A failed `apply` removed an output that was a link and left the invalid reads in the file behind
+    it (as root it could remove `/dev/stdout`). The link is now kept and the file emptied.
+  - `apply` opens the raw files before the output, so a wrong file name no longer empties the output
+    of an earlier run. `readreplay-clean --emit LINK` replaces the file behind the link only after
+    all checks.
+- Folders with thousands of equally named files are matched to the recorded files quickly (two
+  folders with 2,000 files each: 12 s before, 0.1 s now).
+- With ISA-L, some damaged gzip files reported `internal: decompressor position`; now `corrupt gzip
+  data`. In rare cases ISA-L accepts a damaged file whose data are intact and which zlib refuses.
+- README: output can differ from KneadData in a few borderline reads when headers end in `/1`, `/2`
+  (and, with KneadData 0.12.0, when they contain a space), because bowtie2 seeds its random choices
+  with the read name. All benchmark times are from 0.3.0 now.
+- The container image is published only after its smoke test.
 - Nextflow: a sample name must start with a letter or digit. A name with a leading dot gave hidden
   files that the summary table left out. `readreplay-clean` checks `-o` before it makes the log
   folder.
