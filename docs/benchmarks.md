@@ -144,6 +144,11 @@ decompressed one after the other.
 
 ## Host-free read set
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="figures/dehosted_storage_dark.svg">
+  <img alt="Host-free, untrimmed reads of 3 public runs: 7.4 GB as gzipped files versus 0.24 MB added to the masks" src="figures/dehosted_storage_light.svg" width="50%">
+</picture>
+
 Pairs that fail trimming are never aligned to the host in a KneadData-style run, yet they can hold
 host reads: 7,572, 21,453 and 45,093 of them did in the three runs below. `readreplay-clean` aligns
 them untrimmed in the same bowtie2 run as the trimmed pairs. The extra alignment time grows with the share of pairs that fail trimming:

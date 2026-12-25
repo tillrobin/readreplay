@@ -196,11 +196,6 @@ readreplay apply --reads dehosted -1 sample_dehosted_R1.fastq -2 sample_dehosted
     sample.rrm R1.fastq.gz R2.fastq.gz
 ```
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/dehosted_storage_dark.svg">
-  <img alt="Host-free, untrimmed reads of 3 public runs: 7.4 GB as gzipped files versus 0.24 MB added to the masks" src="docs/figures/dehosted_storage_light.svg" width="50%">
-</picture>
-
 - **Pairs that fail trimming are aligned to the host as well,** untrimmed, in the same bowtie2
   run. KneadData never aligns them, although they can hold host reads. The cleaned reads stay
   exactly as before.
@@ -395,11 +390,14 @@ settings and 16 threads on an exclusive node.
 | Does storing the cleaned reads ever pay off? | At AWS list prices and with ISA-L: never in 21 of 24 runs, otherwise only above 54 analyses per sample and month |
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/runtime_paired_dark.svg">
-  <img alt="Paired comparison of wall-clock and CPU time of KneadData and readreplay-clean for each of 24 public runs" src="docs/figures/runtime_paired_light.svg">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/figures/benchmark_summary_dark.svg">
+  <img alt="Three bar charts. First run of 24 public runs in total: KneadData 2.6 h, readreplay-clean 1.3 h, 1.9 times faster. MetaPhlAn on four runs in total: 24.8 min from stored cleaned reads, 24.3 min from readreplay apply. Cost per month for 24 runs with 10 analyses each: USD 1.01 when the cleaned reads are kept, USD 0.05 when masks are kept and replayed, 19 times cheaper" src="docs/figures/benchmark_summary_light.svg">
 </picture>
 
-*First run: KneadData (square) and `readreplay-clean` (circle) for the same run, logarithmic axes.*
+*Left: time of the first cleaning, all 24 runs together (1.9 times faster in total; the median per
+run is 2.5 times). Middle: MetaPhlAn fed from stored cleaned reads or by `readreplay apply`. Right:
+storage plus CPU time per month at AWS list prices, with ISA-L; keeping the cleaned reads costs
+storage every month, replaying costs seconds of CPU time per analysis.*
 
 Why the numbers come out this way:
 

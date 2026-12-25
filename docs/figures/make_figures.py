@@ -412,6 +412,65 @@ def fig_headline(rows, mrows, th, out):
     plt.close(fig)
 
 
+def fig_summary(rows, mrows, th, out, analyses=10):
+    """Three plain bar charts for the benchmark section of the README: first-run time of the 24
+    public runs (KneadData vs readreplay-clean), MetaPhlAn run time of the four measured runs
+    (stored cleaned reads vs readreplay apply), and the monthly cost of the 24 runs when the
+    cleaned reads are stored or replayed (storage plus CPU time, `analyses` per sample and month)."""
+    kd = sum(r["kneaddata_wall_s"] for r in rows) / 3600
+    rr = sum(r["readreplay_wall_s"] for r in rows) / 3600
+    st = sum(r["stored_wall"] for r in mrows) / 60
+    rp = sum(r["replay_wall"] for r in mrows) / 60
+    n10 = lambda r: r["raw_pairs"] / 1e7                                              # noqa: E731
+    cpu_read = sum(r["gzip_read_cpu_s_per_10M_pairs"] * n10(r) for r in rows)
+    cpu_apply = sum(r["apply_isal_cpu_s_per_10M_pairs"] * n10(r) for r in rows)
+    keep = sum(r["cleaned_gzip_bytes"] for r in rows) / 1e9 * S3_GB_MONTH + analyses * cpu_read / 3600 * VCPU_HOUR
+    replay = sum(r["mask_bytes"] for r in rows) / 1e9 * S3_GB_MONTH + analyses * cpu_apply / 3600 * VCPU_HOUR
+    fig, axes = plt.subplots(1, 3, figsize=(12.4, 3.9), gridspec_kw=dict(wspace=0.38))
+    fig.subplots_adjust(left=0.04, right=0.985, top=0.80, bottom=0.17)
+    fig.patch.set_alpha(0)
+    panels = (
+        ((kd, rr), ("KneadData", "readreplay-\nclean"), lambda v: f"{v:.1f} h", "First run",
+         f"{len(rows)} public runs in total, 16 threads", f"{kd / rr:.1f}x faster"),
+        ((st, rp), ("Stored cleaned\nreads (gzip)", "readreplay\napply"), lambda v: f"{v:.1f} min", "Analysis (MetaPhlAn)",
+         f"{len(mrows)} runs in total", f"same run time ({100 * (rp - st) / st:+.0f} %)".replace("-", "\u2212")),
+        ((keep, replay), ("Keep cleaned\nreads", "Keep masks,\nreplay"), lambda v: f"USD {v:.2f}", "Cost per month",
+         f"{len(rows)} runs, {analyses} analyses each, storage + CPU", f"{keep / replay:.0f}x cheaper"),
+    )
+    for ax, (vals, labels, fmt, title, sub, msg) in zip(axes, panels):
+        ax.bar([0, 1], vals, width=0.55, color=[th["alt"], th["rr"]], linewidth=0)
+        ax.set_xticks([0, 1])
+        ax.set_xticklabels(labels, fontsize=11, color=th["text"])
+        ax.set_xlim(-0.6, 1.6)
+        ax.set_ylim(0, max(vals) * 1.42)
+        ax.yaxis.set_visible(False)
+        for sp in ("top", "right", "left"):
+            ax.spines[sp].set_visible(False)
+        ax.spines["bottom"].set_color(th["axis"])
+        ax.tick_params(axis="x", length=0, pad=6)
+        ax.set_facecolor("none")
+        for x, v in zip((0, 1), vals):
+            ax.text(x, v + max(vals) * 0.03, fmt(v), ha="center", va="bottom", fontsize=12, color=th["text"],
+                    fontweight="bold")
+        ax.set_title(title, loc="left", fontsize=13, color=th["text"], fontweight="bold", pad=22)
+        ax.text(0, 1.02, sub, transform=ax.transAxes, ha="left", va="bottom", fontsize=9.5, color=th["text2"])
+        top = max(vals)
+        if abs(vals[0] - vals[1]) < 0.1 * top:                    # about equal: a level arrow above both bars
+            ax.annotate("", xy=(1, top * 1.20), xytext=(0, top * 1.20),
+                        arrowprops=dict(arrowstyle="-|>", color=th["text"], lw=1.6))
+            ax.text(0.5, top * 1.25, msg, ha="center", va="bottom", fontsize=12, color=th["text"], fontweight="bold")
+        elif vals[1] > 0.3 * top:                                 # a moderate drop: the factor above the second bar
+            ax.text(1, vals[1] + top * 0.17, msg, ha="center", va="bottom", fontsize=13, color=th["text"],
+                    fontweight="bold")
+        else:                                                     # a large drop: arrow from the first bar down to the second
+            ax.annotate("", xy=(1, vals[1] + top * 0.16), xytext=(0.30, top * 0.72),
+                        arrowprops=dict(arrowstyle="-|>", color=th["text"], lw=1.6, connectionstyle="arc3,rad=-0.25"))
+            ax.text(0.82, top * 0.74, msg.replace(" ", "\n"), ha="left", va="center", fontsize=13, color=th["text"],
+                    fontweight="bold")
+    fig.savefig(out, transparent=True, metadata={"Date": None})
+    plt.close(fig)
+
+
 def draw_logo(ax, x, y, height, th, draw=True):
     """The readreplay logo: wordmark 'read' + 'replay' (blue) in Space Grotesk Bold, drawn as outlines,
     over a row of mask bits. (x, y) = lower left corner of the bits row; height = cap height of the
@@ -757,6 +816,7 @@ def main():
             fig_dehosted_storage(drows, th, os.path.join(HERE, f"dehosted_storage_{name}.svg"))
         if mrows:
             fig_headline(rows, mrows, th, os.path.join(HERE, f"headline_{name}.svg"))
+            fig_summary(rows, mrows, th, os.path.join(HERE, f"benchmark_summary_{name}.svg"))
         fig_break_even(rows, th, os.path.join(HERE, f"break_even_{name}.svg"))
         if mrows:
             fig_metaphlan(mrows, th, os.path.join(HERE, f"metaphlan_overhead_{name}.svg"))
