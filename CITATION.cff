@@ -18,7 +18,7 @@ repository-code: "https://github.com/tillrobin/readreplay"
 url: "https://github.com/tillrobin/readreplay"
 license: MIT
 version: 0.3.0
-date-released: "2026-12-31"
+date-released: "2026-12-30"
 doi: 10.5281/zenodo.25375289
 identifiers:
   - type: doi
