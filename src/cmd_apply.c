@@ -175,10 +175,21 @@ static int run(int argc, char **argv, int verify) {
     int want_dh = !all && (verify ? M.sum_dehosted.present : set == SET_DEHOSTED);
     rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
 
+    const char *outs[4] = { stats, verify || o1 || o0 ? o0 : "-", o1, o2 };      /* no -o, -1, -2: reads on stdout */
+    guard_input_spec(spec1);
+    guard_input_spec(spec2);
+    if (!all) guard_input_file(mpath);
+    for (int i = 0; i < 4; i++) check_output(outs[i], i > 0);
+    refuse_same_output(outs, 4);
+    for (int i = 0; i < 4; i++) {
+        refuse_input_as_output(outs[i], spec1);
+        refuse_input_as_output(outs[i], spec2);
+        if (!all) refuse_file_as_output(outs[i], mpath);
+    }
+    pairs_t P;                                        /* raw files first: a wrong name must not empty an earlier output */
+    pairs_open(&P, spec1, spec2, want_md5);
     writer_t W;
     writer_open(&W, o0, o1, o2, names, !verify);
-    pairs_t P;
-    pairs_open(&P, spec1, spec2, want_md5);
     const block_t *b1, *b2;
     const rec_t *r1, *r2;
     uint64_t k = 0, j = 0, nout = 0, bases_in = 0, bases[2] = { 0, 0 };

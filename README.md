@@ -69,7 +69,7 @@ from Bioconda:
 ```bash
 conda create -n readreplay -c conda-forge -c bioconda bowtie2 trimmomatic pigz
 conda activate readreplay
-v=v0.2.0
+v=v0.2.1
 curl -L --remote-name-all https://github.com/tillrobin/readreplay/releases/download/$v/readreplay-$v-linux-x86_64.tar.gz{,.sha256}
 sha256sum -c readreplay-$v-linux-x86_64.tar.gz.sha256
 tar xzf readreplay-$v-linux-x86_64.tar.gz
@@ -220,7 +220,7 @@ writing (`--verify false` to skip). `--mode derive` with the columns `clean_1,cl
 from existing cleaned reads; `--dehosted false` leaves out the host-free record.
 
 The container image (`ghcr.io/tillrobin/readreplay`) contains readreplay, bowtie2 and Trimmomatic;
-build it yourself with `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.2.0 .`.
+build it yourself with `docker build -f containers/Dockerfile -t ghcr.io/tillrobin/readreplay:0.2.1 .`.
 With `-profile conda`, bowtie2 and Trimmomatic come from Bioconda and readreplay must be in `PATH`
 (see [Installation](#installation)).
 

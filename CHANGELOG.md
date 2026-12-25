@@ -1,7 +1,36 @@
 # Changelog
 
-## Unreleased
+## 0.2.1 (2026-12-24)
 
+- **Fixed, data loss: an output that is one of the input files is refused before it is opened**, also
+  through a link. Before, `apply -o`/`-1`/`-2` onto a raw file, `derive -o` and `readreplay-clean
+  -o`/`--emit` onto a raw file, and `apply -o` onto the mask emptied, replaced or deleted that input
+  file. All versions up to 0.2.0 are affected; runs with separate output files are not.
+- Fixed: `apply -1 PIPE1 -2 PIPE2` hung at the end when the reading program (e.g. bowtie2 `-1`/`-2`)
+  needs the end of one pipe before it reads the rest of the other. Each pipe is now closed as soon as
+  it is read.
+- Fixed: a command writing into a named pipe could hang at the end if no read was written (e.g. no
+  read survived), in about 1 run of 50.
+- Fixed, data loss in further cases: `-1` and `-2` that are one file through a link to a file that
+  does not exist yet (both mates were written into one file, exit 0) and other outputs in one file are
+  refused; the temporary mask is a new file of its own (a raw file named `MASK.tmp<number>` was
+  replaced); `--stats -` and `--stats FOLDER` are refused; a mask whose name contains `;` is no longer
+  overwritten by `apply -o`; `readreplay-bench` writes only into a new or empty folder.
+- Fixed, data loss with unusual command lines: `from-sam` with the SAM on standard input
+  (`< aln.sam`) replaced or emptied that file when it was also given as `-o`, `--emit` or `--stats`;
+  `apply -1 - -2 out.fq > out.fq`, `-1` and `-2` into one named pipe or both as `/dev/fd/1` gave
+  overwritten or mixed mates with exit code 0. Both are refused.
+- Fixed: a failed `apply` removed an output that was a link and left the invalid reads in the file
+  behind it; the link is kept and the file emptied. `apply` opens the raw files before the output,
+  so a wrong file name no longer empties the output of an earlier run.
+- Fixed, data loss with unusual redirections: standard output or the messages redirected into an
+  input without emptying it (`1<>raw`, `>>raw`, `2>>raw`, `<aln >>aln`) changed that input with exit
+  code 0. Every command now refuses a regular file on standard output or standard error that is one
+  of its inputs. An output in the file that takes the messages (`-o out 2>out`) is refused as well,
+  and `apply -o -` no longer mistakes a file named `-` for standard output.
+- Fixed: `apply -1 - -2 PIPE` (or the reverse) hung when the reader took standard output to its end
+  before opening the pipe.
+- Fixed: a crafted mask with false counts could read or write outside memory; it is refused.
 - `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
   set, refusal of a changed raw file); runs in CI and is part of the release archive.
 - README: gravlax and Cerberus under related work.

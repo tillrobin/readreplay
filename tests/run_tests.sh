@@ -44,6 +44,43 @@ zcat sample_L001_R1.fastq.gz sample_L002_R1.fastq.gz > plain_R1.fq
 zcat sample_L001_R2.fastq.gz sample_L002_R2.fastq.gz | sed 's/$/\r/' > crlf_R2.fq
 cat sample_L001_R1.fastq.gz sample_L002_R1.fastq.gz > multi_R1.fq.gz       # two gzip members
 expect_ok "plain + CRLF + multi-member gzip inputs" readreplay apply -q -o all2.fq - multi_R1.fq.gz crlf_R2.fq
+# a consumer that needs the end of R1 before it reads the rest of R2 (as bowtie2 -1/-2 on two pipes)
+mkdir -p inorder; mkfifo inorder/p1 inorder/p2
+for m in 1 2; do gzip -cd sample_L001_R$m.fastq.gz | head -n 400 | gzip > inorder/r$m.gz; done
+readreplay apply -q -1 inorder/b1 -2 inorder/b2 - inorder/r1.gz inorder/r2.gz
+( timeout 25 cat inorder/p1 > inorder/a1; timeout 25 cat inorder/p2 > inorder/a2 ) & rd=$!
+if timeout 20 readreplay apply -q -1 inorder/p1 -2 inorder/p2 - inorder/r1.gz inorder/r2.gz; then
+    wait $rd; { [ -s inorder/b1 ] && cmp -s inorder/b1 inorder/a1 && cmp -s inorder/b2 inorder/a2; } \
+        && ok "two named pipes: each is closed as soon as it has been read" || bad "two named pipes read one after the other: content"
+else kill $rd 2> /dev/null; bad "two named pipes read one after the other: hangs"; fi
+# nothing to write into a named pipe that the consumer has already opened: must end, every time
+mkfifo inorder/e; : > inorder/empty1.fq; : > inorder/empty2.fq; hang=0
+for _ in $(seq 1 40); do
+    timeout 10 cat inorder/e > /dev/null & rd=$!
+    timeout 5 readreplay apply -q -o inorder/e - inorder/empty1.fq inorder/empty2.fq || hang=$((hang + 1))
+    wait $rd
+done
+[ "$hang" -eq 0 ] && ok "no reads into a named pipe: ends (40 runs)" || bad "no reads into a named pipe: $hang of 40 runs hung or failed"
+# ---------- outputs that are not what they seem, and inputs that must survive ----------
+mkdir -p rv && ( cd rv
+printf '@a/1\nAC\n+\nIJ\n' > one; printf '@a/2\nGT\n+\nKL\n' > two
+readreplay derive -q -o pair one two one two
+ln -s same.fq link.fq
+expect_fail "an output that is a link to a missing file is refused (would be the same file as -2)" "link to a file that does not exist" readreplay apply -q -1 link.fq -2 same.fq pair one two
+[ ! -e same.fq ] && ok "nothing was written for the refused pair of outputs" || bad "refused outputs: a file was written"
+expect_fail "-1 and -2 in one new file are refused" "same file" readreplay apply -q -1 x.fq -2 ./x.fq pair one two
+ln one ./-; cp one one.keep
+expect_fail "--stats - is refused (no file named '-' is written)" "not a file name" readreplay verify -q --stats - pair one two
+same "raw file linked as '-' is unchanged" one one.keep; rm -f ./-
+readreplay derive -q -o 'mask;one.rrm' one two one two; cp 'mask;one.rrm' mask.keep
+expect_fail "a mask with ';' in its name is not overwritten by apply -o" "one of the input files" readreplay apply -q -o 'mask;one.rrm' 'mask;one.rrm' one two
+same "that mask is unchanged" 'mask;one.rrm' mask.keep
+mkdir sd; expect_fail "--stats onto a folder is refused" "is a folder" readreplay verify -q --stats sd pair one two
+bash -c 'p=t.rrm.tmp$$; cp one "$p"; echo "$p" > name; exec readreplay derive -q -o t.rrm "$p" two one two' && same "a raw file named like the old temporary mask survives derive" "$(cat name)" one.keep \
+    || bad "derive with a raw file named MASK.tmpPID"
+ls t.rrm.tmp?????? > /dev/null 2>&1 && bad "temporary mask left behind" || ok "no temporary mask left behind"
+) > rv.log 2>&1; grep -E '^(PASS|FAIL|      )' rv.log
+PASS=$((PASS + $(grep -c '^PASS' rv.log))); FAIL=$((FAIL + $(grep -c '^FAIL' rv.log)))
 same "mixed input formats give identical stream" all.fq all2.fq
 
 if [ "$HAVE_PIPE" -eq 1 ]; then
@@ -270,5 +307,94 @@ if [ "$HAVE_PIPE" -eq 1 ]; then
 else
     skip "bowtie2/Trimmomatic not available: pipeline tests"
 fi
+# ---------- masks with false counts (checksums intact) must be refused, not read out of bounds ----------
+python3 - <<'PYEOF'
+import struct, zlib
+def mask(path, n_raw, n_kept, secs):
+    table = data = b""
+    for i, raw in secs:
+        z = zlib.compress(raw)
+        table += struct.pack("<IIQQ", i, zlib.crc32(z), len(raw), len(z)); data += z
+    h = b"\x89RRM\r\n\x1a\n" + struct.pack("<II4Q6I", 1, len(secs), n_raw, n_kept, 0, 0, 0, 0, 0, 0, 0, 0) + table
+    open(path, "wb").write(h + struct.pack("<I", zlib.crc32(h)) + data)
+mask("cnt_kept.rrm", 2**42, 2**42, [(2, b"\1" * 4096), (1, b"\0")])     # trims for far more pairs than the section holds
+mask("cnt_raw.rrm", 2**64 - 1, 0, [(1, b"")])                            # (pairs + 7) / 8 wraps to 0
+mask("cnt_wrap.rrm", 2**62, 2**62, [(2, b"\1" * 4096), (1, b"\0")])     # pairs * 4 wraps to 0
+PYEOF
+expect_fail "mask: more kept pairs than trim values is refused" "too short" readreplay info cnt_kept.rrm
+expect_fail "mask: implausible number of raw pairs is refused (length wraps)" "implausible number" readreplay info cnt_raw.rrm
+expect_fail "mask: implausible number of raw pairs is refused (allocation wraps)" "implausible number" readreplay info cnt_wrap.rrm
+
+# ---------- an output that is one of the input files must be refused before it is opened ----------
+mkdir -p own; cp sample_L001_R1.fastq.gz own/r1.gz; cp sample_L001_R2.fastq.gz own/r2.gz; ln -sf r1.gz own/link.gz
+readreplay apply -q -1 own/c1.fq -2 own/c2.fq - own/r1.gz own/r2.gz
+readreplay derive -q -o own/s.rrm own/r1.gz own/r2.gz own/c1.fq own/c2.fq; cp own/s.rrm own/keep.rrm
+MSG="is one of the input files"
+expect_fail "apply -o onto a raw file is refused" "$MSG" readreplay apply -q -o own/r1.gz own/s.rrm own/r1.gz own/r2.gz
+expect_fail "apply -2 onto a raw file through a link is refused" "$MSG" readreplay apply -q -1 own/x.fq -2 own/link.gz own/s.rrm own/r1.gz own/r2.gz
+expect_fail "apply -o onto the second file of a list is refused" "$MSG" readreplay apply -q -o own/r1.gz - "sample_L002_R1.fastq.gz;own/r1.gz" "sample_L002_R2.fastq.gz;own/r2.gz"
+expect_fail "apply -o onto the mask is refused" "$MSG" readreplay apply -q -o own/s.rrm own/s.rrm own/r1.gz own/r2.gz
+expect_fail "derive -o onto a raw file is refused" "$MSG" readreplay derive -q -o own/r2.gz own/r1.gz own/r2.gz own/c1.fq own/c2.fq
+expect_fail "from-sam -o onto a raw file is refused" "$MSG" readreplay from-sam -q -o own/r1.gz own/r1.gz own/r2.gz /dev/null
+expect_fail "from-sam --emit onto a raw file is refused" "$MSG" readreplay from-sam -q -o own/x.rrm --emit own/r1.gz own/r1.gz own/r2.gz /dev/null
+if [ -e host.1.bt2 ]; then
+    expect_fail "readreplay-clean -o onto a raw file is refused" "$MSG" readreplay-clean -1 own/r1.gz -2 own/r2.gz -x host -o own/r1.gz
+    expect_fail "readreplay-clean --emit onto a raw file is refused" "$MSG" readreplay-clean -1 own/r1.gz -2 own/r2.gz -x host -o own/x.rrm --emit own/link.gz
+fi
+same "...and raw R1 is untouched" own/r1.gz sample_L001_R1.fastq.gz
+same "...and raw R2 is untouched" own/r2.gz sample_L001_R2.fastq.gz
+same "...and the mask is untouched" own/s.rrm own/keep.rrm
+
+# standard output and pipes that are also given by name; SAM on standard input; outputs behind links
+MSG="two outputs are the same file"
+mkdir -p col2; printf '@a\nACGT\n+\nIIII\n@b\nGGCC\n+\nFFFF\n' > col2/R1.fq; printf '@a\nTTTT\n+\nIIII\n@b\nAAAA\n+\nFFFF\n' > col2/R2.fq
+printf 'a#0/1\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII\na#0/2\t4\t*\t0\t0\t*\t*\t0\t0\tTTTT\tIIII\n' > col2/aln.sam; cp col2/aln.sam col2/aln.keep
+readreplay derive -q -o col2/m.rrm col2/R1.fq col2/R2.fq col2/R1.fq col2/R2.fq
+sameout() { readreplay apply -q -1 - -2 col2/out.fq col2/m.rrm col2/R1.fq col2/R2.fq > col2/out.fq; }
+expect_fail "apply: -1 on stdout and -2 in the file stdout goes to are refused" "$MSG" sameout
+mkfifo col2/pipe
+expect_fail "apply: -1 and -2 into one named pipe are refused" "$MSG" timeout 20 readreplay apply -q -1 col2/pipe -2 col2/pipe col2/m.rrm col2/R1.fq col2/R2.fq
+fd1() { readreplay apply -q -1 /dev/fd/1 -2 /dev/fd/1 col2/m.rrm col2/R1.fq col2/R2.fq | cat > /dev/null; return "${PIPESTATUS[0]}"; }
+expect_fail "apply: -1 and -2 both as /dev/fd/1 are refused" "$MSG" fd1
+expect_ok "...but both mates may go to /dev/null" readreplay apply -q -1 /dev/null -2 /dev/null col2/m.rrm col2/R1.fq col2/R2.fq
+for o in "-o col2/x.rrm --emit col2/aln.sam" "-o col2/aln.sam" "-o col2/x.rrm --stats col2/aln.sam"; do
+    samin() { readreplay from-sam -q $o col2/R1.fq col2/R2.fq < col2/aln.sam; }
+    expect_fail "from-sam: the SAM on standard input is refused as output ($o)" "read from standard input" samin
+done
+same "...and the SAM is untouched" col2/aln.sam col2/aln.keep
+sed 's/GGCC/GGCA/' col2/R1.fq > col2/W1.fq; echo previous > col2/t.fq; ln -s t.fq col2/l.fq
+expect_fail "apply through a link with changed raw reads fails" "emptied incomplete output" readreplay apply -q -o col2/l.fq col2/m.rrm col2/W1.fq col2/R2.fq
+[ -L col2/l.fq ] && [ ! -s col2/t.fq ] && ok "...the link stays and the file behind it holds no invalid reads" || bad "invalid reads were left behind the link"
+# standard output and the messages redirected into an input without emptying it (1<>, >>, 2>>)
+cp col2/R1.fq col2/in1.fq
+keeps() { cmp -s col2/in1.fq col2/R1.fq && ok "...and the raw file is unchanged" || bad "the raw file was changed"; }
+so1() { readreplay apply -q col2/m.rrm col2/in1.fq col2/R2.fq 1<> col2/in1.fq; }
+expect_fail "apply: standard output redirected into a raw file (1<>) is refused" "redirected into the input" so1; keeps
+so2() { readreplay apply -q col2/m.rrm col2/in1.fq col2/R2.fq >> col2/in1.fq; }
+expect_fail "apply: standard output appended to a raw file is refused" "redirected into the input" so2; keeps
+readreplay verify col2/m.rrm col2/in1.fq col2/R2.fq 2>> col2/in1.fq && bad "verify with the messages appended to a raw file was not refused" || ok "verify: messages appended to a raw file are refused"; keeps
+cp col2/m.rrm col2/m2.rrm
+so3() { readreplay info col2/m2.rrm >> col2/m2.rrm; }
+expect_fail "info: standard output appended to the mask is refused" "redirected into the input" so3
+same "...and the mask is unchanged" col2/m.rrm col2/m2.rrm
+so4() { readreplay from-sam -q -o col2/x.rrm --emit - col2/R1.fq col2/R2.fq < col2/aln.sam >> col2/aln.sam; }
+expect_fail "from-sam: reads appended to the SAM on standard input are refused" "redirected into the input" so4
+same "...and the SAM is unchanged" col2/aln.sam col2/aln.keep
+# an output in the file that takes the messages; a file named '-' is not standard output
+readreplay apply -o col2/res.fq col2/m.rrm col2/R1.fq col2/R2.fq 2> col2/res.fq && bad "apply -o FILE 2>FILE was not refused" || ok "apply: an output that also takes the messages is refused"
+ln col2/m.rrm ./-
+dash() { readreplay apply -q -o - col2/m.rrm col2/R1.fq col2/R2.fq > col2/dash.fq; }
+expect_ok "apply -o - with a file named '-' beside it writes to standard output" dash; rm -f ./-
+[ "$(wc -l < col2/dash.fq)" -eq 16 ] && ok "...all reads arrive" || bad "apply -o - gave $(wc -l < col2/dash.fq) lines"
+# one mate on standard output, the other in a named pipe, read one after the other
+mkfifo col2/p2
+( readreplay apply -q -1 - -2 col2/p2 col2/m.rrm col2/R1.fq col2/R2.fq | timeout 20 cat - col2/p2 > col2/seq.fq ) && [ "$(wc -l < col2/seq.fq)" -eq 16 ] \
+    && ok "apply -1 - -2 PIPE: a reader that takes stdout first and the pipe afterwards gets both mates" || bad "apply -1 - -2 PIPE read one after the other: hang or reads missing"
+( readreplay apply -q -1 col2/p2 -2 - col2/m.rrm col2/R1.fq col2/R2.fq | timeout 20 cat - col2/p2 > col2/seq.fq ) && [ "$(wc -l < col2/seq.fq)" -eq 16 ] \
+    && ok "...and with the mates the other way round" || bad "apply -1 PIPE -2 - read one after the other: hang or reads missing"
+echo keep > col2/old.fq
+expect_fail "apply with a wrong raw file name fails" "cannot read|cannot open" readreplay apply -q -o col2/old.fq col2/m.rrm col2/nope.fq col2/R2.fq
+[ "$(cat col2/old.fq)" = keep ] && ok "...and an output of an earlier run is untouched" || bad "an earlier output was emptied by a wrong file name"
+
 echo "== $PASS passed, $FAIL failed, $SKIP skipped"
 [ "$FAIL" -eq 0 ]
