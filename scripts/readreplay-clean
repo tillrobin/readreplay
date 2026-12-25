@@ -121,6 +121,10 @@ if [ -n "$RU" ]; then
 fi
 [ -n "$R1" ] && { [ "$SE" -eq 1 ] || [ -n "$R2" ]; } && [ -n "$IDX" ] && [ -n "$OUT" ] || { usage >&2; die "-1 and -2 (or -U), -x and -o are required"; }
 [[ $THREADS =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive integer"
+# the shell drops line breaks at the end of a path it works out ($(...)), so such a path could become another file
+for v in "$R1" "$R2" "$IDX" "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS" "$LOGDIR" "$ADAPTERS" "${TMPD:-}"; do
+    case "$v" in *$'\n'*|*$'\r'*) die "file names with a line break are not supported" ;; esac
+done
 [ -z "$EMIT" ] || [ -z "$EMIT1$EMIT2" ] || die "--emit and --emit1/--emit2 are mutually exclusive"
 [ -z "$EMIT1$EMIT2" ] || { [ -n "$EMIT1" ] && [ -n "$EMIT2" ]; } || die "--emit1 and --emit2 must be given together"
 case "$NAMES" in kneaddata|plain|core|raw) ;; *) die "--names must be kneaddata, plain, core or raw" ;; esac
@@ -170,8 +174,18 @@ fi
 # an output or log that is one of the inputs (raw reads, index, adapters; also through a link) would destroy it,
 # and so would two outputs in one file
 OUTS=()
+# standard output and the messages can be redirected into a file without emptying it (>>FILE, 2>>FILE)
+for f in "${F1[@]}" "${F2[@]}"; do
+    if [ -d "$f" ]; then set -- "$f"/*; else set -- "$f"; fi
+    for g in "$@"; do
+        if [ -f /dev/stderr ] && [ "$g" -ef /dev/stderr ]; then exit 1; fi        # no message: it would go into the input
+        [ ! -f /dev/stdout ] || [ ! "$g" -ef /dev/stdout ] || die "standard output is redirected into the input $g"
+    done
+done
 for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS" "$TLOG" "$BLOG"; do
     [ -n "$o" ] && [ "$o" != - ] || continue
+    [ ! -f /dev/stdout ] || [ ! "$o" -ef /dev/stdout ] || die "output $o is the file that standard output goes to"
+    [ ! -f /dev/stderr ] || [ ! "$o" -ef /dev/stderr ] || die "output $o is the file that the messages (standard error) go to"
     [ ! -d "$o" ] || die "output $o is a folder; give a file"
     [ ! -L "$o" ] || [ -e "$o" ] || die "output $o is a link to a file that does not exist; give the file itself"
     if [ -e "$o" ] && [ ! -f "$o" ]; then              # pipes, /dev/null: no input check, but one pipe cannot take two outputs
@@ -197,6 +211,7 @@ for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS" "$TLOG" "$BLOG"; do
         if [ "$o" -ef "$p" ] || { [ ! -e "$o" ] && [ ! -e "$p" ] && [ "$(basename -- "$o")" = "$(basename -- "$p")" ] &&
             [ "$(dirname -- "$o")" -ef "$(dirname -- "$p")" ]; }; then die "two outputs are the same file: $o"; fi
     done
+    [ ! -f "$o" ] || [ "$(stat -c %h -- "$o")" -eq 1 ] || die "output $o has other names (hard links); give a file of its own"
     OUTS+=("$o")
 done
 
@@ -312,7 +327,10 @@ stage_emit() {   # sets E to the name from-sam writes for output $1
     local t=$1
     E=$1
     case "$1" in ''|-|/dev/*|/proc/*) return 0 ;; esac
-    if [ -L "$1" ] && [ -f "$1" ]; then t=$(readlink -f -- "$1") || return 0; fi     # a link to a file: replace the file, keep the link
+    if [ -L "$1" ] && [ -f "$1" ]; then     # a link to a file: replace the file, keep the link
+        t=$(readlink -f -- "$1") || return 0
+        [ "$t" -ef "$1" ] || die "cannot work out the file behind the link $1"
+    fi
     case "$t" in /dev/*|/proc/*) return 0 ;; esac
     if [ -L "$t" ] || { [ -e "$t" ] && [ ! -f "$t" ]; } || [ ! -w "$(dirname -- "$t")" ]; then return 0; fi
     stagedir "$(dirname -- "$t")"
@@ -496,8 +514,9 @@ if [ -n "$LR" ]; then
         grep -q '"dehosted": true' "$SJSON" || die "the dehosted set was not recorded (see $SJSON)"
     fi
     publish
-    [ -n "$STATS" ] || cat "$SJSON" >&2
-    log "done: $(basename -- "$OUT")"
+    trap '' PIPE            # the mask is in place: a reader of the messages that has gone must not turn this into a failure
+    [ -n "$STATS" ] || cat "$SJSON" >&2 || true
+    log "done: $(basename -- "$OUT")" 2>/dev/null || true
     exit 0
 fi
 TMODE=PE; [ "$SE" -eq 1 ] && TMODE=SE
@@ -524,5 +543,7 @@ if [ "$EXT" -eq 1 ]; then
 fi
 
 publish
-[ -n "$STATS" ] || cat "$SJSON" >&2
-log "done: $(basename -- "$OUT")"
+trap '' PIPE                # the mask is in place: a reader of the messages that has gone must not turn this into a failure
+[ -n "$STATS" ] || cat "$SJSON" >&2 2>/dev/null || true
+log "done: $(basename -- "$OUT")" 2>/dev/null || true
+exit 0

@@ -170,6 +170,10 @@ int cmd_from_sam(int argc, char **argv) {
     char *metatxt = build_meta("from-sam", argc, argv, meta);
 
     const char *outs[5] = { out, stats, emit, e1, e2 };
+    for (int k = optind; k < argc; k++) guard_input_spec(argv[k]);
+    guard_input_file(meta);
+    if (strcmp(samp, "-")) guard_input_file(samp);
+    else guard_stdin();
     for (int i = 0; i < 5; i++) {
         for (int k = optind; k < argc; k++) refuse_input_as_output(outs[i], argv[k]);
         refuse_file_as_output(outs[i], meta);
@@ -264,6 +268,9 @@ int cmd_from_sam(int argc, char **argv) {
     free(line[1]);
 
     int dh_written = dh && !B.n_missing;
+    if (B.n_raw && !sam_pairs)             /* legitimate only if the trimmer removed every read */
+        note("warning: the SAM holds no record although there are %llu raw %s: the mask keeps nothing",
+             (unsigned long long)B.n_raw, single ? "reads" : "pairs");
     if (dh && B.n_missing && !quiet)
         note("note: %llu raw pairs are not in the SAM (run without join-trimmed?); the dehosted set is not recorded",
              (unsigned long long)B.n_missing);

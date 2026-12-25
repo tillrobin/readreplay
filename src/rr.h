@@ -29,6 +29,7 @@ void iso_time_now(char out[32]);
 const char *base_name(const char *path);
 char *spec_expand(const char *spec, char *const *names, int nnames);
 int spec_has_folder(const char *spec);
+int utf8_len(const unsigned char *p);
 void json_str(FILE *f, const char *s);       /* writes a JSON string literal */
 
 typedef struct { uint8_t *d; size_t n, cap; } buf_t;
@@ -241,6 +242,9 @@ void refuse_same_output(const char *const *out, int n);
 void refuse_file_as_output(const char *out, const char *file);
 void check_output(const char *out, int dash_is_stdout);
 void refuse_stdin_as_output(const char *out);
+void guard_input_file(const char *file);
+void guard_input_spec(const char *spec);
+void guard_stdin(void);
 int json_object_valid(const char *s);
 mode_t rr_umask(void);
 void check_mask_output(const char *path);

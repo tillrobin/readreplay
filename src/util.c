@@ -16,6 +16,8 @@ const char *rr_cmd = "readreplay";
 static char *rr_out[RR_MAX_OUT];
 static int rr_nout;
 
+static int rr_mute_stderr;
+
 void rr_remove_on_error(const char *path) {
     if (rr_nout < RR_MAX_OUT) rr_out[rr_nout++] = strdup(path);
 }
@@ -26,9 +28,13 @@ void die(const char *fmt, ...) {
     pthread_mutex_lock(&mu);
     va_list a;
     va_start(a, fmt);
-    fprintf(stderr, "readreplay %s: error: ", rr_cmd);
-    vfprintf(stderr, fmt, a);
-    fputc('\n', stderr);
+    FILE *err = stderr;
+    if (rr_mute_stderr) err = fopen("/dev/tty", "w");       /* stderr is an input file: never write to it */
+    if (err) {
+        fprintf(err, "readreplay %s: error: ", rr_cmd);
+        vfprintf(err, fmt, a);
+        fputc('\n', err);
+    }
     va_end(a);
     int emptied = 0;
     for (int i = 0; i < rr_nout; i++) {
@@ -39,15 +45,15 @@ void die(const char *fmt, ...) {
         if (S_ISLNK(l.st_mode)) {
             struct stat t;
             if (!stat(rr_out[i], &t) && S_ISREG(t.st_mode) && !truncate(rr_out[i], 0)) {
-                fprintf(stderr, "readreplay %s: emptied incomplete output %s\n", rr_cmd, rr_out[i]);
+                if (err) fprintf(err, "readreplay %s: emptied incomplete output %s\n", rr_cmd, rr_out[i]);
                 emptied = 1;
             }
         } else if (S_ISREG(l.st_mode) && !unlink(rr_out[i])) {
-            fprintf(stderr, "readreplay %s: removed incomplete output %s\n", rr_cmd, rr_out[i]);
+            if (err) fprintf(err, "readreplay %s: removed incomplete output %s\n", rr_cmd, rr_out[i]);
         }
     }
     if (emptied) {            /* exit() would flush buffered reads into the emptied file */
-        fflush(stderr);
+        if (err) fflush(err);
         _exit(1);
     }
     exit(1);
@@ -114,9 +120,37 @@ const char *base_name(const char *path) {
     return s ? s + 1 : path;
 }
 
+/* length of the valid UTF-8 sequence at p (1 to 4), 0 if it is not one (RFC 3629: no overlong forms, no surrogates) */
+int utf8_len(const unsigned char *p) {
+    if (p[0] < 0x80) return 1;
+    if (p[0] >= 0xc2 && p[0] <= 0xdf) return (p[1] & 0xc0) == 0x80 ? 2 : 0;
+    if (p[0] >= 0xe0 && p[0] <= 0xef) {
+        if ((p[1] & 0xc0) != 0x80 || (p[2] & 0xc0) != 0x80) return 0;
+        if ((p[0] == 0xe0 && p[1] < 0xa0) || (p[0] == 0xed && p[1] > 0x9f)) return 0;
+        return 3;
+    }
+    if (p[0] >= 0xf0 && p[0] <= 0xf4) {
+        if ((p[1] & 0xc0) != 0x80 || (p[2] & 0xc0) != 0x80 || (p[3] & 0xc0) != 0x80) return 0;
+        if ((p[0] == 0xf0 && p[1] < 0x90) || (p[0] == 0xf4 && p[1] > 0x8f)) return 0;
+        return 4;
+    }
+    return 0;
+}
+
+/* a JSON string literal; bytes that are not UTF-8 (file names can hold any byte) become U+FFFD */
 void json_str(FILE *f, const char *s) {
     fputc('"', f);
     for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p >= 0x80) {
+            const int n = utf8_len(p);
+            if (!n) {
+                fputs("\\ufffd", f);
+                continue;
+            }
+            fwrite(p, 1, (size_t)n, f);
+            p += n - 1;
+            continue;
+        }
         switch (*p) {
             case '"': fputs("\\\"", f); break;
             case '\\': fputs("\\\\", f); break;
@@ -167,8 +201,10 @@ static int in_folder(const char *path, const char *dir) {
  * when the run then fails; a new FASTQ file in an input folder would itself be read as input. */
 void refuse_input_as_output(const char *out, const char *spec) {
     struct stat so, si;
-    if (!out || !spec || !strcmp(out, "-")) return;
-    if (stat(out, &so)) {
+    if (!out || !spec) return;
+    if (!strcmp(out, "-")) {                       /* standard output, which may be redirected into a file */
+        if (fstat(STDOUT_FILENO, &so)) return;
+    } else if (stat(out, &so)) {
         if (!is_fastq_name(base_name(out))) return;
         char *s = xstrdup(spec), *save = NULL;
         for (char *f = strtok_r(s, ";", &save); f; f = strtok_r(NULL, ";", &save))
@@ -179,15 +215,50 @@ void refuse_input_as_output(const char *out, const char *spec) {
     if (!S_ISREG(so.st_mode)) return;
     char *list = spec_expand(spec, NULL, 0), *save = NULL;
     for (char *f = strtok_r(list, ";", &save); f; f = strtok_r(NULL, ";", &save))
-        if (!stat(f, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is one of the input files", out);
+        if (strcmp(f, "-") && !stat(f, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino)
+            die("%s is one of the input files", strcmp(out, "-") ? out : "standard output");
     free(list);
 }
 
 /* The same for a single input file whose name is taken as it is (a mask, a --meta file): no ';' list. */
 void refuse_file_as_output(const char *out, const char *file) {
     struct stat so, si;
-    if (!out || !file || stat(out, &so) || !S_ISREG(so.st_mode)) return;
-    if (!stat(file, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is one of the input files", out);
+    if (!out || !file || !strcmp(file, "-")) return;
+    if (strcmp(out, "-") ? stat(out, &so) : fstat(STDOUT_FILENO, &so)) return;
+    if (!S_ISREG(so.st_mode)) return;
+    if (!stat(file, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino)
+        die("%s is one of the input files", strcmp(out, "-") ? out : "standard output");
+}
+
+/* Standard output and standard error can be redirected into an input file without emptying it (>>raw, 1<>raw,
+ * 2>>raw): whatever is written there would change that input. Checked for every input, whether or not this run
+ * writes to standard output. If it is standard error, the message must not go there either. */
+static void guard_stat(const struct stat *si, const char *what) {
+    struct stat st;
+    if (!S_ISREG(si->st_mode)) return;
+    if (!fstat(STDERR_FILENO, &st) && S_ISREG(st.st_mode) && st.st_dev == si->st_dev && st.st_ino == si->st_ino) {
+        rr_mute_stderr = 1;
+        die("the messages (standard error) are redirected into the input %s", what);
+    }
+    if (!fstat(STDOUT_FILENO, &st) && S_ISREG(st.st_mode) && st.st_dev == si->st_dev && st.st_ino == si->st_ino)
+        die("standard output is redirected into the input %s", what);
+}
+void guard_input_file(const char *file) {
+    struct stat si;
+    if (file && strcmp(file, "-") && !stat(file, &si)) guard_stat(&si, file);
+}
+void guard_stdin(void) {
+    struct stat si;
+    if (!fstat(STDIN_FILENO, &si)) guard_stat(&si, "read from standard input");
+}
+void guard_input_spec(const char *spec) {
+    if (!spec) return;
+    char *list = spec_expand(spec, NULL, 0), *save = NULL;
+    for (char *f = strtok_r(list, ";", &save); f; f = strtok_r(NULL, ";", &save)) {
+        if (!strcmp(f, "-")) guard_stdin();
+        else guard_input_file(f);
+    }
+    free(list);
 }
 
 /* An output path that would not be the file it seems to be: a link to a file that does not exist yet (another
@@ -208,15 +279,24 @@ void check_output(const char *out, int dash_is_stdout) {
     const int there = !stat(out, &s);
     if (!there && !lstat(out, &l) && S_ISLNK(l.st_mode)) die("output %s is a link to a file that does not exist; give the file itself", out);
     if (there && S_ISDIR(s.st_mode)) die("output %s is a folder; give a file", out);
+    /* a file with a second name (hard link): a failed run could not take the reads back out of the other name */
+    if (there && S_ISREG(s.st_mode) && s.st_nlink > 1)
+        die("output %s has %lu names (hard links); give a file of its own", out, (unsigned long)s.st_nlink);
 }
 
-/* 1 if s is exactly one JSON object (RFC 8259, UTF-8 not checked beyond control characters) */
+/* 1 if s is exactly one JSON object (RFC 8259) in valid UTF-8 */
 static const char *js_ws(const char *p) { while (*p == ' ' || *p == '\n' || *p == '\t' || *p == '\r') p++; return p; }
 static const char *js_value(const char *p, int depth);
 static const char *js_string(const char *p) {
     if (*p != '"') return NULL;
     for (p++; *p != '"'; p++) {
         if ((unsigned char)*p < 0x20) return NULL;
+        if ((unsigned char)*p >= 0x80) {
+            const int n = utf8_len((const unsigned char *)p);
+            if (!n) return NULL;
+            p += n - 1;
+            continue;
+        }
         if (*p == '\\') {
             p++;
             if (*p == 'u') {
@@ -276,6 +356,12 @@ int json_object_valid(const char *s) {
 /* Two outputs in one file would destroy each other. Outputs that exist and are no regular files (/dev/null,
  * pipes) and stdout are not checked; NULL = not given. */
 void refuse_same_output(const char *const *out, int n) {
+    for (int i = 0; i < n; i++) {
+        struct stat o, e;                          /* an output in the file that takes the messages (2>FILE) */
+        if (out[i] && !(strcmp(out[i], "-") ? stat(out[i], &o) : fstat(STDOUT_FILENO, &o)) && S_ISREG(o.st_mode) &&
+            !fstat(STDERR_FILENO, &e) && S_ISREG(e.st_mode) && o.st_dev == e.st_dev && o.st_ino == e.st_ino)
+            die("%s is the file that the messages (standard error) go to", strcmp(out[i], "-") ? out[i] : "standard output");
+    }
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < i; j++) {
             struct stat a, b;

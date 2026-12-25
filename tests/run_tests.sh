@@ -190,7 +190,12 @@ printf '@a\nAC\n+\nIJ\n@b\nGT\n+\nKL\n' > b_raw; printf '@a\nA\n+\nI\n@b\nCGT\n+
 readreplay derive -q -o b.rrm b_raw b_raw
 expect_fail "same bases in reads of other lengths are refused" "raw reads differ" readreplay apply -q -o b_out b.rrm b_other
 [ ! -e b_out ] && ok "...and the output is removed" || bad "output of a refused replay left"
-expect_fail "...also for the dehosted set" "dehosted|raw reads differ" readreplay apply -q --reads dehosted -o /dev/null b.rrm b_other
+mkdir -p bd; printf '@a\nACGT\n+\nIIII\n@b\nGGCC\n+\nFFFF\n' > bd/R1.fq; printf '@a\nTTTT\n+\nIIII\n@b\nAAAA\n+\nFFFF\n' > bd/R2.fq
+printf '@a\nACG\n+\nIII\n@b\nTGGCC\n+\nIFFFF\n' > bd/alt.fq
+printf 'a#0/1\t4\t*\t0\t0\t*\t*\t0\t0\tACGT\tIIII\na#0/2\t4\t*\t0\t0\t*\t*\t0\t0\tTTTT\tIIII\nb#0/1\t4\t*\t0\t0\t*\t*\t0\t0\tGGCC\tFFFF\nb#0/2\t4\t*\t0\t0\t*\t*\t0\t0\tAAAA\tFFFF\n' > bd/aln.sam
+readreplay from-sam -q -o bd/m.rrm bd/R1.fq bd/R2.fq < bd/aln.sam
+expect_ok "a from-sam mask with the dehosted set replays it" readreplay apply -q --reads dehosted -o /dev/null bd/m.rrm bd/R1.fq bd/R2.fq
+expect_fail "...and refuses the same bases in reads of other lengths for the dehosted set" "raw reads differ" readreplay apply -q --reads dehosted -o /dev/null bd/m.rrm bd/alt.fq bd/R2.fq
 sed 's/@a/@z/' b_raw > b_ren
 expect_fail "another read name is refused" "raw reads differ" readreplay apply -q -o /dev/null b.rrm b_ren
 printf '@r\nACGT\n+\nIIII\n' > nt_orig; printf '@r\nCG\n+\nII\n' > nt_cut; sed 's/ACGT/TCGA/' nt_orig > nt_changed
@@ -230,7 +235,14 @@ for order in 'p1 p2' 'p2 p1'; do
 done
 [ "$hang" -eq 0 ] && ok "two empty named pipes end, whichever is read first" || bad "two empty named pipes: $hang of 2 orders hung"
 ) > rv.log 2>&1; grep -E '^(PASS|FAIL|      )' rv.log
-PASS=$((PASS + $(grep -c '^PASS' rv.log 2>/dev/null || echo 0))); FAIL=$((FAIL + $(grep -c '^FAIL' rv.log 2>/dev/null || echo 0)))
+# counted in one pass; a missing or empty log is a failure, not "nothing failed"
+if [ -s rv.log ]; then
+    read -r RVP RVF < <(awk '/^PASS/ { p++ } /^FAIL/ { f++ } END { print p + 0, f + 0 }' rv.log)
+    PASS=$((PASS + RVP)); FAIL=$((FAIL + RVF))
+    [ "$((RVP + RVF))" -gt 0 ] || bad "the block of review cases reported nothing"
+else
+    bad "the block of review cases wrote no log"
+fi
 same "mixed input formats give identical stream" all.fq all2.fq
 
 # ---------- derive: order of the cleaned reads, trims, duplicates, bad input (no external tools needed) ----------
@@ -602,6 +614,24 @@ PYEOF
     cmp -s ./- dash.keep && ok "raw file named '-' is unchanged" || bad "raw file named '-' was changed"; rm -f ./-
     expect_fail "readreplay-clean -o - with a new --log-dir is refused" "needs a file name" readreplay-clean -1 "$R1" -2 "$R2" -x host -o - -t 2 --log-dir newlogs
     [ ! -e newlogs ] && ok "no log folder is made for a refused call" || bad "a refused call left a log folder"
+    # paths with a line break, redirections into inputs or outputs, an output with a second name
+    mkdir -p wl; cp "${R1%%;*}" wl/raw1.fq.gz; : > "wl/raw1.fq.gz"$'\n'; ln -s "raw1.fq.gz"$'\n' wl/link
+    expect_fail "readreplay-clean --emit through a link whose target ends in a line break is refused" "behind the link" readreplay-clean -1 "$R1" -2 "$R2" -x host -o wl/z.rrm -t 2 --emit wl/link
+    cmp -s wl/raw1.fq.gz "${R1%%;*}" && ok "...and the file with the similar name is unchanged" || bad "a file was replaced through a link with a line break"
+    expect_fail "readreplay-clean -o with a line break in the name is refused" "line break" readreplay-clean -1 "$R1" -2 "$R2" -x host -o "wl/m.rrm"$'\n' -t 2
+    wso() { readreplay-clean -1 "$R1" -2 "$R2" -x host -o wl/y.rrm -t 2 --emit - --stats wl/f.fq > wl/f.fq; }
+    expect_fail "readreplay-clean: --stats in the file that standard output goes to is refused" "standard output goes to" wso
+    cp "${R1%%;*}" wl/in.fq.gz
+    wsi() { readreplay-clean -1 wl/in.fq.gz -2 "${R2%%;*}" -x host -o wl/y.rrm -t 2 --emit - >> wl/in.fq.gz; }
+    expect_fail "readreplay-clean: standard output appended to a raw file is refused" "redirected into the input" wsi
+    cmp -s wl/in.fq.gz "${R1%%;*}" && ok "...and the raw file is unchanged" || bad "the raw file was changed"
+    echo previous > wl/prev.fq; ln wl/prev.fq wl/hl.fq
+    expect_fail "readreplay-clean --emit onto a file with a second name is refused" "hard links" readreplay-clean -1 "$R1" -2 "$R2" -x host -o wl/y.rrm -t 2 --emit wl/hl.fq
+    # the reader of the messages goes away after the mask is in place: still a success
+    late() { readreplay-clean -1 "$R1" -2 "$R2" -x host -o wl/late.rrm -t 2 2>&1 > /dev/null | { while IFS= read -r l; do [ ! -e wl/late.rrm ] || break; done; }
+             return "${PIPESTATUS[0]}"; }
+    late && readreplay verify -q wl/late.rrm "$R1" "$R2" \
+        && ok "readreplay-clean succeeds when the reader of its messages has gone" || bad "readreplay-clean failed after the mask was written (messages closed)"
     mkfifo st.pipe; expect_fail "readreplay-clean --stats onto a named pipe is refused" "not a regular file" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats st.pipe
     [ -p st.pipe ] && ok "the named pipe is still a pipe" || bad "the named pipe was replaced"
     expect_fail "readreplay-clean --stats onto a folder is refused" "is a folder|not a regular file" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats statdir
@@ -928,6 +958,80 @@ expect_fail "apply through a link with changed raw reads fails" "emptied incompl
 tostdout() { readreplay apply -q -o /dev/stdout col2/m.rrm col2/W1.fq col2/R2.fq > col2/so.fq; }
 expect_fail "apply -o /dev/stdout with changed raw reads fails" "does not match" tostdout
 [ ! -s col2/so.fq ] && [ -e /dev/stdout ] && ok "...the file holds no invalid reads and /dev/stdout is still there" || bad "invalid reads left in the file, or /dev/stdout removed"
+# standard output and the messages redirected into an input without emptying it (1<>, >>, 2>>)
+cp col2/R1.fq col2/in1.fq
+keeps() { cmp -s col2/in1.fq col2/R1.fq && ok "...and the raw file is unchanged" || bad "the raw file was changed"; }
+so1() { readreplay apply -q col2/m.rrm col2/in1.fq col2/R2.fq 1<> col2/in1.fq; }
+expect_fail "apply: standard output redirected into a raw file (1<>) is refused" "redirected into the input" so1; keeps
+so2() { readreplay apply -q col2/m.rrm col2/in1.fq col2/R2.fq >> col2/in1.fq; }
+expect_fail "apply: standard output appended to a raw file is refused" "redirected into the input" so2; keeps
+readreplay verify col2/m.rrm col2/in1.fq col2/R2.fq 2>> col2/in1.fq && bad "verify with the messages appended to a raw file was not refused" || ok "verify: messages appended to a raw file are refused"; keeps
+cp col2/m.rrm col2/m2.rrm
+so3() { readreplay info col2/m2.rrm >> col2/m2.rrm; }
+expect_fail "info: standard output appended to the mask is refused" "redirected into the input" so3
+same "...and the mask is unchanged" col2/m.rrm col2/m2.rrm
+so4() { readreplay from-sam -q -o col2/x.rrm --emit - col2/R1.fq col2/R2.fq < col2/aln.sam >> col2/aln.sam; }
+expect_fail "from-sam: reads appended to the SAM on standard input are refused" "redirected into the input" so4
+same "...and the SAM is unchanged" col2/aln.sam col2/aln.keep
+# an output in the file that takes the messages; reads on standard output without -o
+readreplay apply -o col2/res.fq col2/m.rrm col2/R1.fq col2/R2.fq 2> col2/res.fq && bad "apply -o FILE 2>FILE was not refused" || ok "apply: an output that also takes the messages is refused"
+cp col2/R1.fq col2/T1.fq
+jt() { readreplay join-trimmed --single --stats col2/jt.out col2/R1.fq col2/T1.fq > col2/jt.out; }
+expect_fail "join-trimmed: --stats in the file that standard output goes to is refused" "$MSG" jt
+# a file named '-' is not standard output
+ln col2/m.rrm ./-
+dash() { readreplay apply -q -o - col2/m.rrm col2/R1.fq col2/R2.fq > col2/dash.fq; }
+expect_ok "apply -o - with a file named '-' beside it writes to standard output" dash; rm -f ./-
+[ "$(wc -l < col2/dash.fq)" -eq 16 ] && ok "...all reads arrive" || bad "apply -o - gave $(wc -l < col2/dash.fq) lines"
+# an output with a second name (hard link)
+echo previous > col2/prev.fq; ln col2/prev.fq col2/hl.fq
+expect_fail "apply onto a file with a second name (hard link) is refused" "hard links" readreplay apply -q -o col2/hl.fq col2/m.rrm col2/R1.fq col2/R2.fq
+[ "$(cat col2/prev.fq)" = previous ] && ok "...and the file is as it was" || bad "the hard-linked file was changed"
+# one mate on standard output, the other in a named pipe, read one after the other
+mkfifo col2/p2
+( readreplay apply -q -1 - -2 col2/p2 col2/m.rrm col2/R1.fq col2/R2.fq | timeout 20 cat - col2/p2 > col2/seq.fq ) && [ "$(wc -l < col2/seq.fq)" -eq 16 ] \
+    && ok "apply -1 - -2 PIPE: a reader that takes stdout first and the pipe afterwards gets both mates" || bad "apply -1 - -2 PIPE read one after the other: hang or reads missing"
+( readreplay apply -q -1 col2/p2 -2 - col2/m.rrm col2/R1.fq col2/R2.fq | timeout 20 cat - col2/p2 > col2/seq.fq ) && [ "$(wc -l < col2/seq.fq)" -eq 16 ] \
+    && ok "...and with the mates the other way round" || bad "apply -1 PIPE -2 - read one after the other: hang or reads missing"
+# --meta must be UTF-8; file names that are not UTF-8 still give valid JSON
+printf '{"x":"\377"}\n' > col2/meta8
+expect_fail "derive --meta with a byte that is not UTF-8 is refused" "JSON object" readreplay derive -q -o col2/m8.rrm --meta col2/meta8 col2/R1.fq col2/R2.fq col2/R1.fq col2/R2.fq
+if command -v python3 > /dev/null; then
+    cp col2/R1.fq "col2/n$(printf '\377')1.fq"
+    readreplay derive -q -o col2/m8.rrm "col2/n$(printf '\377')1.fq" col2/R2.fq col2/R1.fq col2/R2.fq && readreplay info col2/m8.rrm > col2/m8.json \
+        && python3 -c 'import json,sys; json.load(open(sys.argv[1], encoding="utf-8"))' col2/m8.json \
+        && ok "info: a file name that is not UTF-8 still gives valid JSON" || bad "info with a file name that is not UTF-8: no valid JSON"
+    # masks written by other software or before 0.3.0 (format 1, built here by hand)
+    printf '@a/1\nAC\n+\nIJ\n@b/1\nGT\n+\nKL\n' > col2/o1.fq; printf '@a/1\nA\n+\nI\n@b/1\nCGT\n+\nJKL\n' > col2/oalt.fq; printf '@a/2\nTT\n+\nII\n@b/2\nGG\n+\nJJ\n' > col2/o2.fq
+    : > col2/ea; : > col2/eb
+    ( cd col2 && python3 - <<'PY'
+from pathlib import Path
+import struct as s, zlib as z, hashlib
+def mask(name, head, secs):
+    h = b'\x89RRM\r\n\x1a\n' + head; data = b''
+    for i, b in secs:
+        c = z.compress(b); h += s.pack('<IIQQ', i, z.crc32(c), len(b), len(c)); data += c
+    Path(name).write_bytes(h + s.pack('<I', z.crc32(h)) + data)
+rows = 'mate\tindex\tsize\tmd5\tname\n'; bare = rows
+for i in (1, 2):
+    d = Path(f'o{i}.fq').read_bytes()
+    rows += f'{i}\t1\t{len(d)}\t{hashlib.md5(d).hexdigest()}\to{i}.fq\n'; bare += f'{i}\t1\t{len(d)}\t-\to{i}.fq\n'
+head = s.pack('<II4Q6I', 1, 2, 2, 2, 4, 4, *[z.crc32(x) for x in (b'ACGT', b'IJKL', b'TTGG', b'IIJJ')], 0, 0)
+mask('old.rrm', head, [(1, b'\x03'), (16, rows.encode())])            # as 0.2.x wrote it: no checksum of the raw reads
+mask('oldbare.rrm', head, [(1, b'\x03'), (16, bare.encode())])        # the same without MD5
+md = hashlib.md5(b'').hexdigest()
+part = f'mate\tindex\tsize\tmd5\tname\n1\t1\t0\t{md}\tea\n1\t2\t0\t-\teb\n'.encode()
+mask('partial.rrm', s.pack('<II', 1, 4) + bytes(56), [(1, b''), (6, b'\x01'), (16, part), (0x8011, bytes(16))])
+PY
+    )
+    expect_ok "a mask without checksum of the raw reads replays the right files" readreplay apply -q -o /dev/null col2/old.rrm col2/o1.fq col2/o2.fq
+    expect_fail "...and refuses raw files with the same bases but other read boundaries (MD5 stands in)" "MD5 of" readreplay apply -q -o /dev/null col2/old.rrm col2/oalt.fq col2/o2.fq
+    expect_fail "...without recorded MD5 it is refused" "unchecked-raw" readreplay apply -q -o /dev/null col2/oldbare.rrm col2/o1.fq col2/o2.fq
+    expect_ok "...unless --unchecked-raw is given" readreplay apply -q --unchecked-raw -o /dev/null col2/oldbare.rrm col2/o1.fq col2/o2.fq
+    expect_fail "verify: a mask with the MD5 of only some raw files is not reported as checked" "only 1 of 2" readreplay verify -q col2/partial.rrm 'col2/ea;col2/eb'
+else
+    skip "python3 not installed: hand-built masks (older format, partial MD5 record), JSON check"
+fi
 echo keep > col2/old.fq
 expect_fail "apply with a wrong raw file name fails" "cannot read" readreplay apply -q -o col2/old.fq col2/m.rrm col2/nope.fq col2/R2.fq
 [ "$(cat col2/old.fq)" = keep ] && ok "...and an output of an earlier run is untouched" || bad "an earlier output was emptied by a wrong file name"

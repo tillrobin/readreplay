@@ -179,6 +179,13 @@ void writer_close(writer_t *W) {
      * of one before it reads (or even opens) the other, in either order. */
     int p1 = W->o1.named_fifo, p2 = W->split && W->o2.named_fifo;
     W->o1.wfd = W->o2.wfd = -1;
+    /* One mate on stdout, the other in a named pipe: a consumer such as 'cat - PIPE' opens the pipe only after
+     * stdout has ended, so stdout is closed before waiting for the pipe's reader. */
+    if ((p1 || p2) && (W->f1 == stdout || (W->split && W->f2 == stdout))) {
+        if (fflush(stdout) || fclose(stdout)) die("write error on stdout: %s", strerror(errno));
+        if (W->f1 == stdout) W->f1 = NULL;
+        else W->f2 = NULL;
+    }
     while (p1 || p2) {
         if (p1 && fifo_close_step(&W->o1)) {
             W->f1 = NULL;

@@ -94,13 +94,18 @@ if [ "$KNEAD" = 1 ]; then
     command -v kneaddata >/dev/null || die "--kneaddata given but kneaddata not found in PATH"
     [ "${#L1[@]}" -eq 1 ] || die "--kneaddata needs one file per mate (no ';' lanes)"
 fi
+for v in "$R1" "$R2" "$IDX" "$OUT"; do
+    case "$v" in *$'\n'*|*$'\r'*) die "file names with a line break are not supported" ;; esac
+done
 # a folder of its own: files already there could be inputs, or be mistaken for results
 if [ -e "$OUT" ]; then
     [ -d "$OUT" ] || die "$OUT exists and is not a folder"
     [ -z "$(ls -A -- "$OUT")" ] || die "$OUT is not empty; give a new folder"
 fi
 mkdir -p "$OUT/logs" || die "cannot create $OUT"
+GIVEN=$OUT
 OUT=$(cd "$OUT" && pwd)
+[ "$OUT" -ef "$GIVEN" ] && [ "$(ls -A -- "$OUT")" = logs ] || die "cannot use $GIVEN as a new, empty folder"
 command -v pigz >/dev/null && GZ=(pigz -p "$THREADS" -6) || GZ=(gzip -6)
 command -v pigz >/dev/null && GUNZ=(pigz -dc) || GUNZ=(gzip -dc)
 RES=$OUT/results.tsv

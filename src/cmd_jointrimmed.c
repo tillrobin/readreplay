@@ -41,7 +41,9 @@ int cmd_join_trimmed(int argc, char **argv) {
     if (!single && (!strcmp(raw1, raw2) || !strcmp(t1, t2))) die("R1 and R2 are the same file");
     if (!strcmp(raw1, t1)) die("raw and trimmed input are the same file");
 
+    if (!out) out = "-";                              /* reads on stdout */
     for (int k = optind; k < argc; k++) {
+        guard_input_spec(argv[k]);
         refuse_input_as_output(out, argv[k]);
         refuse_input_as_output(stats, argv[k]);
     }

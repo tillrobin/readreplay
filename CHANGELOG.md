@@ -95,6 +95,29 @@ are refused by 0.2.x and older.
 
 ### Fixes, tests and documentation
 
+- **Found by the second outside review of this version:**
+  - Standard output or the messages redirected into an input without emptying it (`1<>raw`, `>>raw`,
+    `2>>raw`, `<aln >>aln`) changed that input, with exit code 0. Every command now refuses a regular
+    file on standard output or standard error that is one of its inputs (also in 0.2.x).
+  - `readreplay-clean --emit LINK` could replace another file when the link's target ended in a line
+    break, and `readreplay-bench -o` likewise. File names with a line break are refused.
+  - **Masks without the checksum of the raw reads (written before 0.3.0): `apply` now always checks
+    the MD5 of the raw files**, as `verify` does. Before, raw files with the same bases but other
+    read boundaries or names were accepted. Such a mask without recorded MD5 is refused unless
+    `--unchecked-raw` is given. A mask that records the MD5 of only some raw files no longer counts
+    as checked.
+  - An output in the file that takes the messages (`-o out 2>out`), `--stats` in the file that an
+    unnamed standard output goes to, and, in `readreplay-clean`, an output in the file that standard
+    output goes to are refused. `apply -o -` no longer mistakes a file named `-` for standard output.
+  - An output file with a second name (hard link) is refused: a failed run could not take the reads
+    back out of the other name.
+  - `apply -1 - -2 PIPE` (or the reverse) hung when the reader took standard output to its end
+    before opening the pipe.
+  - `readreplay-clean` returned an error when the reader of its messages had gone after the mask
+    was already in place (`2>&1 | head`).
+  - `--meta` must be valid UTF-8; `info` writes valid JSON also for file names that are not UTF-8.
+  - `from-sam` warns when the SAM holds no record although there are raw reads.
+  - Test suite: the count of one block of cases could fail without failing the suite.
 - **Outputs, once more** (found by an outside review; the first three also in 0.2.x):
   - `from-sam` with the SAM on standard input (`< aln.sam`) accepted that file as `-o`, `--emit` or
     `--stats` and replaced or emptied it. Refused now.

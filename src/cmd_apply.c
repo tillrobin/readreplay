@@ -130,7 +130,7 @@ void size_check(const mask_t *M, const char *spec1, const char *spec2) {
 static void md5_check(const mask_t *M, pairs_t *P) {
     if (!M->rawfiles) die("mask has no record of the raw files; cannot check MD5");
     rawent_t *v;
-    int nv = parse_rawfiles(M->rawfiles, &v), checked = 0;
+    int nv = parse_rawfiles(M->rawfiles, &v), checked = 0, total = 0;
     for (int m = 0; m < P->nm; m++) {       /* every recorded file, no more and no fewer (also with --no-size-check) */
         int expect = 0;
         for (int j = 0; j < nv; j++) expect += v[j].mate == m + 1;
@@ -140,16 +140,25 @@ static void md5_check(const mask_t *M, pairs_t *P) {
     }
     for (int m = 0; m < P->nm; m++) {
         for (int i = 0; i < P->r[m].nfiles; i++) {
+            int found = 0;
+            total++;
             for (int j = 0; j < nv; j++) {
                 if (v[j].mate != m + 1 || v[j].index != i + 1) continue;
+                if (found++) die("mask: raw file %d of mate %d is recorded twice", i + 1, m + 1);
                 if (!v[j].md5[0]) continue;
                 if (strcmp(v[j].md5, P->r[m].files[i].md5))
                     die("MD5 of %s is %s, mask expects %s", P->r[m].files[i].path, P->r[m].files[i].md5, v[j].md5);
                 checked++;
             }
+            if (!found) die("mask: no record of raw file %d of mate %d", i + 1, m + 1);
         }
     }
-    if (!checked) die("mask stores no MD5 values (written with --no-md5)");
+    if (!checked)
+        die("mask stores no MD5 values (written with --no-md5)%s", M->has_sum_raw ? "" :
+            " and no checksum of the raw reads (written before 0.3.0): the raw files cannot be checked completely. "
+            "Make a new mask, or replay without this check with --unchecked-raw");
+    if (checked != total)                  /* every file or none: a partial record must not count as a full check */
+        die("mask stores the MD5 of only %d of %d raw files: the MD5 check is not complete", checked, total);
     free(v);
 }
 
@@ -172,10 +181,11 @@ static int run(int argc, char **argv, int verify) {
     static struct option lo[] = {
         { "names", required_argument, 0, 'N' },  { "no-trim", no_argument, 0, 'T' },
         { "no-size-check", no_argument, 0, 'S' }, { "md5", no_argument, 0, 'M' },
+        { "unchecked-raw", no_argument, 0, 'U' },
         { "stats", required_argument, 0, 's' },  { "quiet", no_argument, 0, 'q' },
         { "reads", required_argument, 0, 'R' },  { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 } };
     const char *o0 = NULL, *o1 = NULL, *o2 = NULL, *stats = NULL;
-    int names = NAMES_KNEADDATA, trim = 1, sizechk = 1, want_md5 = verify, quiet = 0, set = SET_CLEAN, c;
+    int names = NAMES_KNEADDATA, trim = 1, sizechk = 1, want_md5 = verify, quiet = 0, set = SET_CLEAN, unchecked = 0, c;
     const char *usage = verify
         ? "usage: readreplay verify [--no-size-check] [--stats FILE] [-q] MASK R1 R2   (single-end: MASK READS)\n"
           "  checks the clean set and, if recorded, the dehosted set in one pass, and the MD5 of the raw files.\n"
@@ -194,6 +204,8 @@ static int run(int argc, char **argv, int verify) {
           "  -o, -1, -2        output files or named pipes (default: stdout, pairs interleaved)\n"
           "  --md5             also check the MD5 of the raw files (slower; 'verify' always does)\n"
           "  --no-size-check   do not compare the raw file sizes with the mask first (checksums still are)\n"
+          "  --md5             also check the MD5 of the raw files (always done for masks written before 0.3.0,\n"
+          "                    which have no checksum of the raw reads; --unchecked-raw skips it for those)\n"
           "  --stats FILE      write the JSON summary to FILE (default: stderr); -q: no summary on stderr\n"
           "  R1, R2, READS     a file, files joined by ';', or folders: the files the mask records, in that order\n"
           "  MASK '-' passes all pairs or reads unchanged (renaming/interleaving only).";
@@ -206,6 +218,7 @@ static int run(int argc, char **argv, int verify) {
             case 'T': trim = 0; break;
             case 'S': sizechk = 0; break;
             case 'M': want_md5 = 1; break;
+            case 'U': unchecked = 1; break;
             case 's': stats = optarg; break;
             case 'q': quiet = 1; break;
             case 'R':
@@ -254,14 +267,22 @@ static int run(int argc, char **argv, int verify) {
     rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
     rawacc_t acc_raw = { 0 };
     const int want_raw = !all && M.has_sum_raw;
-    if (!all && !M.has_sum_raw && !want_md5 && !quiet)
-        note("this mask has no checksum of the raw reads (written before 0.3.0): read names and read lengths are "
-             "not checked; use --md5 or 'readreplay verify' for a full check");
+    /* A mask from before 0.3.0 has no checksum of the raw reads: its other checksums do not see changed read
+     * names or read boundaries. The MD5 of the raw files stands in for it, unless the user gives that up. */
+    if (!all && !M.has_sum_raw && !want_md5) {
+        if (!unchecked) want_md5 = 1;
+        else if (!quiet)
+            note("this mask has no checksum of the raw reads (written before 0.3.0) and --unchecked-raw was given: "
+                 "read names and read lengths are not checked");
+    }
 
-    const char *outs[4] = { stats, o0, o1, o2 };
+    const char *outs[4] = { stats, verify || o1 || o0 ? o0 : "-", o1, o2 };      /* no -o, -1, -2: reads on stdout */
+    guard_input_spec(spec1);
+    guard_input_spec(spec2);
+    if (!all) guard_input_file(mpath);
     for (int i = 0; i < 4; i++) check_output(outs[i], i > 0);
     if (o1 && !strcmp(o1, "-") && !strcmp(o2, "-")) die("-1 and -2 cannot both be stdout; use -o for interleaved pairs");
-    refuse_same_output((const char *[]){ stats, verify || o1 || o0 ? o0 : "-", o1, o2 }, 4);
+    refuse_same_output(outs, 4);
     for (int i = 0; i < 4; i++) {
         refuse_input_as_output(outs[i], spec1);
         refuse_input_as_output(outs[i], spec2);

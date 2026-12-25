@@ -239,9 +239,11 @@ int cmd_derive(int argc, char **argv) {
     int nargs = argc - optind;
     if ((nargs != 4 && nargs != 2) || !out) die("%s", usage);
     for (int k = optind; k < argc; k++) {
+        guard_input_spec(argv[k]);
         refuse_input_as_output(out, argv[k]);
         refuse_input_as_output(stats, argv[k]);
     }
+    guard_input_file(meta);
     refuse_file_as_output(out, meta);
     refuse_file_as_output(stats, meta);
     check_output(out, 0);

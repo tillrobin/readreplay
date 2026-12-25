@@ -127,7 +127,9 @@ or later) closes that gap with two CRCs per mate over all raw reads, in raw orde
 
 `apply` and `verify` always compare the first with the raw reads they are given. The second is
 compared by `verify` and by `apply --names raw`, the only output that contains the rest of the
-header. For masks without `sum_raw`, use `verify` or `apply --md5` for the same assurance.
+header. For masks without `sum_raw`, `apply` therefore always checks the MD5 of the raw files as well
+(as `verify` does). If such a mask records no MD5 either, `apply` refuses it unless `--unchecked-raw`
+is given. An MD5 check needs the MD5 of every raw file; a record of only some of them is an error.
 
 ## Raw pair order and names
 

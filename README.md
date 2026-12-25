@@ -26,10 +26,12 @@ pairs, Illumina single-end reads, Nanopore reads and PacBio HiFi reads.
 
 - **260 times less storage:** 0.16 GB of masks instead of 40.7 GB of gzipped cleaned reads for
   24 public human and mouse runs (read pairs).
-- **No slowdown:** MetaPhlAn fed by `readreplay apply` ran as fast as from the stored cleaned
-  reads: 152 s instead of 151 s in the least favourable run, within 3 % in all runs tested.
-- **Host-free reads, untrimmed,** from the same mask, for archive submission or your own
-  trimming ([step 4](#4-host-removed-but-not-trimmed)).
+- **No slowdown of the analysis:** MetaPhlAn fed by `readreplay apply` ran as fast as from the
+  stored cleaned reads: 152 s instead of 151 s in the least favourable of four runs, within 3 % in all.
+- **A fast first run:** the first cleaning was a median 2.5 times faster than KneadData in 24 runs;
+  three runs with much host DNA took 3 to 21 % longer.
+- **Reads without host, untrimmed,** from the same mask (every pair that the recorded workflow did
+  not class as host), for your own trimming or as a step towards archive submission ([step 4](#4-host-removed-but-not-trimmed)).
 
 Shotgun metagenomics usually keeps a cleaned copy of every library next to the raw data: 73 % more
 storage in these 24 runs. Running the cleaning again for every analysis is costly; *replaying* a
@@ -152,8 +154,10 @@ readreplay-clean -1 R1.fastq.gz -2 R2.fastq.gz -x host_index -o sample.rrm -t 8 
   | metaphlan --input_type fastq --nproc 8 -o sample_profile.tsv
 ```
 
-If the line fails, discard the profile: the tool behind the pipe may have received only part of the
-reads. No mask is written then.
+If any part of the line fails, discard the profile: the tool behind the pipe may have received only
+part of the reads. `pipefail` makes the line report the failure; it does not stop a script by itself
+(`set -e` does). When `readreplay-clean` itself fails, it writes no mask. When only the tool behind
+the pipe fails, the mask may be complete and valid: check it with `readreplay verify`.
 
 **Keep the raw files.** A mask is worthless without the raw reads it was made from: back them up,
 and do not rename reads or recompress the files carelessly (`verify` compares sizes and MD5).
@@ -190,7 +194,10 @@ readreplay verify sample.rrm R1.fastq.gz R2.fastq.gz   # checksums + MD5 of the 
 ```
 
 The cleaned files may be in any order, and reads may have been trimmed at either end. Delete them
-only after `verify` has ended with exit code 0. Output of KneadData 0.12.0 from headers with a space
+only after `verify` has ended with exit code 0. `verify` checks the mask against the raw files; it
+does not open the cleaned files again. `derive` itself fails if a cleaned read is not found in the
+raw reads; if you want a second, independent comparison before deleting, replay with `apply` and
+compare the reads with the cleaned files (after sorting; names as described under `--names`). Output of KneadData 0.12.0 from headers with a space
 (Casava, ENA) needs `derive --name-style kneaddata`. Other tools:
 see [Masks from other host-removal tools](#masks-from-other-host-removal-tools).
 
@@ -213,8 +220,13 @@ readreplay apply --reads dehosted -1 sample_dehosted_R1.fastq -2 sample_dehosted
 Pairs that fail trimming are never aligned to the host in a KneadData-style run, yet they can hold
 host reads: 7,572, 21,453 and 45,093 of them did in the three runs below. `readreplay-clean`
 therefore aligns them untrimmed in the same bowtie2 run as the trimmed pairs; a pair counts as host
-if either mate aligns. The cleaned reads stay exactly as before. The extra alignment time grows
-with the share of pairs that fail trimming:
+if either mate aligns. The cleaned reads stay exactly as before.
+
+"Host-free" means here: not classed as host by this workflow. A kept pair was classed from its
+trimmed reads and is written at full length. The set is no independent screen for human DNA and no
+clearance to submit data from human samples; follow the rules of your study and of the archive.
+
+The extra alignment time grows with the share of pairs that fail trimming:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/dehosted_time_dark.svg">
@@ -410,7 +422,7 @@ before upload except where noted. KneadData 0.12.0 (`--bypass-trf`) and `readrep
 the same Trimmomatic 0.39 and bowtie2 2.5.1 settings against T2T-CHM13 + HLA (human) or GRCm39
 (mouse), each with 16 threads on the same node.
 
-All times and sizes were measured with readreplay 0.3.0 (host-free set recorded, the default) on
+All times were measured with readreplay 0.3.0 and its defaults (host-free set recorded) on
 an exclusive node (AMD EPYC 7702P, local SSD; mean of 2 repeats for the first run, of 3 otherwise).
 For KneadData the headers were cut to the first word beforehand; that step is not timed. "Reading the
 stored files" there means `pigz -p 1 -dc` of the gzipped cleaned R1 and R2. Per-run values:
@@ -466,7 +478,7 @@ below). Without extra CPU time, storing never pays off:
 |---|---|---|
 | CPU time relative to reading the stored files, median (range) | 0.70 (0.55 to 3.55) | 1.24 (1.00 to 7.27) |
 | Storing never pays off | 21 runs | no run |
-| Break-even of the other runs, analyses per month | 54, 357 and 401 | 22 upwards (median 494) |
+| Break-even of the other runs, analyses per month | 54, 357 and 402 | 22 upwards (median 494) |
 
 - **Worst case, ERR2589083** (14 % of the pairs kept): 71 MB of cleaned reads cost USD 0.0016 per
   month. A replay takes 2.5 extra CPU seconds with ISA-L (USD 0.00003) and 6.0 with zlib (USD
@@ -504,8 +516,10 @@ the stored files.*
 | Mouse gut, high host DNA (PRJEB39465) | 2 | 52 % | yes | 0.57 | 127x |
 
 Medians per data set. "Identical": same reads, sequences and qualities in each mate, compared after
-sorting. Masks derived from the KneadData output were identical to those of `readreplay-clean`.
-These masks were made by `derive`, so without the host-free record, which adds 0.26 to 4.3 % (step 4).
+sorting. Masks derived from the KneadData output (`derive`) record the same kept pairs and trimming as those
+of `readreplay-clean`. The mask sizes in this table and in the storage figures are those of the
+`derive` masks, which hold the clean set only; the host-free record of `readreplay-clean` adds
+0.26 to 4.3 % (step 4).
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/figures/evaluation_dark.svg">
@@ -526,7 +540,7 @@ Both with 16 threads on an exclusive node, mean of two runs, readreplay 0.3.0 wi
 in wall-clock time (median; range 0.8 to 2.8) and used somewhat more CPU time (median ratio 1.12,
 range 0.99 to 1.67); it wrote no intermediate files. Where at least 80 % of the pairs survive it was
 2.0 to 2.8 times faster. With much host DNA the gain shrinks, and in three runs with 14 to 41 % of
-the pairs kept it was 3 to 18 % slower, because it also aligns the untrimmed reads for the host-free
+the pairs kept it took 3 to 21 % longer, because it also aligns the untrimmed reads for the host-free
 set (`--no-dehosted` skips that). KneadData's input preparation is not included.*
 
 <picture>
