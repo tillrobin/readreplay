@@ -483,4 +483,6 @@ method `readreplay-clean` follows; for long reads minimap2
 ## Licence
 
 MIT, see [LICENSE](LICENSE). The logo typeface Space Grotesk is under the SIL Open Font License
-(`docs/figures/fonts/`).
+(`docs/figures/fonts/`). The release binary and the container also contain ISA-L (BSD 3-Clause),
+zlib (zlib licence) and, statically linked, the GNU C library (LGPL); their licence texts are in
+the folder `licenses/` of the release archive and of the image.
