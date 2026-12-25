@@ -31,8 +31,8 @@ jobs:
         with:
           context: .
           file: containers/Dockerfile
-          push: ${{ env.PUBLISH == 'true' }}
-          load: ${{ env.PUBLISH != 'true' }}
+          push: false          # published below, after the smoke test
+          load: true
           tags: |
             ghcr.io/${{ github.repository }}:${{ steps.v.outputs.tag }}
             ghcr.io/${{ github.repository }}:latest
@@ -40,33 +40,49 @@ jobs:
         run: |
           img=ghcr.io/${{ github.repository }}:${{ steps.v.outputs.tag }}
           docker run --rm "$img" readreplay version
-          docker run --rm "$img" bash -c 'readreplay-clean --version && readreplay-bench --version && bowtie2 --version | head -1 && trimmomatic -version'
+          docker run --rm "$img" readreplay selftest | grep 'decompressed by ISA-L'
+          docker run --rm "$img" bash -c 'readreplay-clean --version && readreplay-bench --version && bowtie2 --version | head -1 && trimmomatic -version && minimap2 --version && chopper --version'
+      - name: Publish (only after the smoke test)
+        if: env.PUBLISH == 'true'
+        run: |
+          docker push ghcr.io/${{ github.repository }}:${{ steps.v.outputs.tag }}
+          docker push ghcr.io/${{ github.repository }}:latest
 
   static-binary:
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
     steps:
       - uses: actions/checkout@v4
-      - name: Build static binary
+      - name: Build static binary with ISA-L
         run: |
-          sudo apt-get update -q && sudo apt-get install -y -q zlib1g-dev
-          make CFLAGS="-O2" LDFLAGS="-static"
-          # sanity checks: static, right version, runs
+          sudo apt-get update -q && sudo apt-get install -y -q zlib1g-dev nasm bowtie2 trimmomatic
+          sh containers/build-isal.sh "$PWD/isal"
+          make CFLAGS="-O2" LDFLAGS="-static" ISAL="$PWD/isal"
+          # sanity checks: static, right version, runs, decompresses with ISA-L
           ldd readreplay 2>&1 | grep -q 'not a dynamic executable'
-          ./readreplay version | grep -F "readreplay ${GITHUB_REF_NAME#v} "
-          make test
+          v=$(grep -oP 'RR_VERSION "\K[^"]+' src/rr.h)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then [ "v$v" = "$GITHUB_REF_NAME" ]; fi
+          ./readreplay version | grep -F "readreplay $v "
+          ./readreplay selftest | grep 'decompressed by ISA-L'
+          echo "version=$v" >> "$GITHUB_ENV"
+      - name: Tests with this binary
+        run: TRIMMOMATIC_JAR=/usr/share/java/trimmomatic.jar bash tests/run_tests.sh
       - name: Package
         run: |
-          d=readreplay-${GITHUB_REF_NAME}-linux-x86_64
-          mkdir -p "$d/bin" "$d/docs" "$d/examples" "$d/tests"
+          d=readreplay-v${version}-linux-x86_64
+          mkdir -p "$d/bin" "$d/docs" "$d/examples" "$d/tests" "$d/licenses"
           install -m 755 readreplay scripts/readreplay-clean scripts/readreplay-bench "$d/bin/"
           cp examples/demo.sh "$d/examples/"
           cp tests/make_synthetic.py "$d/tests/"
           cp README.md LICENSE CHANGELOG.md "$d/"
           cp docs/format.md "$d/docs/"
+          # licences of the libraries in the binary
+          cp isal/ISA-L.txt "$d/licenses/"
+          cp /usr/share/doc/zlib1g-dev/copyright "$d/licenses/zlib.txt"
+          cp /usr/share/doc/libc6-dev/copyright "$d/licenses/glibc.txt"
           tar czf "$d.tar.gz" "$d"
           sha256sum "$d.tar.gz" > "$d.tar.gz.sha256"
       - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
         with:
           files: |
             readreplay-*-linux-x86_64.tar.gz

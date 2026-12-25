@@ -7,3 +7,5 @@ dependencies:
   - trimmomatic=0.39
   - python>=3.9
   - pigz
+  - minimap2=2.31
+  - chopper=0.15.0

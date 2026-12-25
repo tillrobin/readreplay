@@ -11,9 +11,11 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q zlib1g-dev bowtie2 trimmomatic python3-pip
+          sudo apt-get install -y -q zlib1g-dev nasm bowtie2 trimmomatic python3-pip
           pip install --break-system-packages kneaddata==0.12.4 hostile==2.0.2
-          sudo apt-get install -y -q samtools
+          sudo apt-get install -y -q samtools minimap2
+          cargo install --locked --quiet --git https://github.com/wdecoster/chopper --tag v0.15.0      # not on crates.io
+          minimap2 --version && chopper --version      # without these the long-read tests would be skipped
           RUSTFLAGS="-C target-cpu=native" cargo install --locked --quiet deacon --version 0.20.0
       - name: Build
         run: make CFLAGS="-O2 -Werror"
@@ -24,6 +26,21 @@ jobs:
           make clean
           make CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address,undefined"
           ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 TRIMMOMATIC_JAR=/usr/share/java/trimmomatic.jar make test
+
+      - name: Optional ISA-L (both versions behave differently at the end of a gzip member), build and tests
+        run: |
+          for v in 2.31.1 2.32.1; do
+            sh containers/build-isal.sh "/tmp/isal-$v" "$v"
+            make clean
+            make CFLAGS="-O2 -Werror" ISAL="/tmp/isal-$v"
+            ./readreplay selftest | grep 'decompressed by ISA-L'
+            TRIMMOMATIC_JAR=/usr/share/java/trimmomatic.jar make test ISAL="/tmp/isal-$v"
+          done
+      - name: ISA-L, sanitiser build and tests
+        run: |
+          make clean
+          make CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address,undefined" ISAL=/tmp/isal-2.32.1
+          ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 TRIMMOMATIC_JAR=/usr/share/java/trimmomatic.jar bash tests/run_tests.sh
 
   nextflow-stub:
     runs-on: ubuntu-latest

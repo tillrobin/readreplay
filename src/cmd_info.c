@@ -27,7 +27,9 @@ static void print_rawfiles(FILE *f, const char *tsv) {
 }
 
 int cmd_info(int argc, char **argv) {
-    const char *usage = "usage: readreplay info [--trim-histogram] MASK";
+    const char *usage = "usage: readreplay info [--trim-histogram] MASK\n"
+                        "  prints the contents of a mask as JSON: counts, sizes, raw files, provenance.\n"
+                        "  --trim-histogram: also how many kept reads lost how many bases at each end";
     static struct option lo[] = { { "trim-histogram", no_argument, 0, 't' }, { "help", no_argument, 0, 'h' }, { 0, 0, 0, 0 } };
     int hist = 0, c;
     while ((c = getopt_long(argc, argv, "h", lo, NULL)) != -1) {
@@ -42,10 +44,10 @@ int cmd_info(int argc, char **argv) {
     FILE *f = stdout;
     fprintf(f, "{\"file\": ");
     json_str(f, argv[optind]);
-    fprintf(f, ", \"file_bytes\": %llu, \"format_version\": %u, \"pairs_raw\": %llu, \"pairs_kept\": %llu, "
+    fprintf(f, ", \"file_bytes\": %llu, \"format_version\": %u, \"layout\": \"%s\", \"pairs_raw\": %llu, \"pairs_kept\": %llu, "
                "\"fraction_kept\": %.6f, \"bases_kept_r1\": %llu, \"bases_kept_r2\": %llu, "
                "\"checksum\": \"%08x%08x%08x%08x\", \"bytes_per_raw_pair\": %.4f",
-            (unsigned long long)M.file_size, RR_FORMAT_VERSION, (unsigned long long)M.n_raw,
+            (unsigned long long)M.file_size, RR_FORMAT_VERSION, M.single ? "single" : "paired", (unsigned long long)M.n_raw,
             (unsigned long long)M.n_kept, M.n_raw ? (double)M.n_kept / (double)M.n_raw : 0.0,
             (unsigned long long)M.bases[0], (unsigned long long)M.bases[1], M.dseq[0], M.dqual[0], M.dseq[1],
             M.dqual[1], M.n_raw ? (double)M.file_size / (double)M.n_raw : 0.0);
@@ -57,12 +59,13 @@ int cmd_info(int argc, char **argv) {
             (unsigned long long)M.stored[SEC_META]);
     /* read sets this mask can rebuild */
     fprintf(f, ", \"read_sets\": [\"clean\"%s]", M.sum_dehosted.present ? ", \"dehosted\"" : "");
+    fprintf(f, ", \"raw_read_checksum\": %s", M.has_sum_raw ? "true" : "false");
     if (M.host)
         fprintf(f, ", \"dehosted\": {\"pairs_host\": %llu, \"pairs_dehosted\": %llu, \"section_bytes\": {\"host\": %llu, "
                    "\"sum_dehosted\": %llu}}",
                 (unsigned long long)M.n_host, (unsigned long long)(M.n_raw - M.n_host),
                 (unsigned long long)M.stored[sec_slot(SEC_HOST)], (unsigned long long)M.stored[sec_slot(SEC_SUM_DEHOSTED)]);
-    for (int m = 0; m < 2; m++) {
+    for (int m = 0; m < (M.single ? 1 : 2); m++) {
         uint64_t n3 = 0, n5 = 0;
         for (uint64_t i = 0; i < M.n_kept; i++) {
             if (M.t3[m] && M.t3[m][i]) n3++;
@@ -72,7 +75,7 @@ int cmd_info(int argc, char **argv) {
                 m + 1, (unsigned long long)n5);
     }
     if (hist) {
-        for (int m = 0; m < 2; m++) {
+        for (int m = 0; m < (M.single ? 1 : 2); m++) {
             uint64_t h[257] = { 0 };
             for (uint64_t i = 0; i < M.n_kept; i++) {
                 uint32_t t = (M.t3[m] ? M.t3[m][i] : 0) + (M.t5[m] ? M.t5[m][i] : 0);
@@ -91,7 +94,13 @@ int cmd_info(int argc, char **argv) {
     fputs(", \"raw_files\": ", f);
     if (M.rawfiles) print_rawfiles(f, M.rawfiles);
     else fputs("null", f);
-    fprintf(f, ", \"meta\": %s}\n", M.meta ? M.meta : "null");
+    if (M.meta && !json_object_valid(M.meta)) {       /* written by other software: keep the report valid JSON */
+        fputs(", \"meta\": null, \"meta_invalid\": ", f);
+        json_str(f, M.meta);
+        fputs("}\n", f);
+    } else {
+        fprintf(f, ", \"meta\": %s}\n", M.meta ? M.meta : "null");
+    }
     mask_free(&M);
     if (fflush(stdout)) die("write error");
     return 0;

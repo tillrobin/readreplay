@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# readreplay in two minutes: synthetic read pairs, first run, replay and checks.
+# readreplay in two minutes: synthetic Illumina read pairs, first run, replay and checks.
+# (Single-end, Nanopore and HiFi reads work the same way, see Quick start in the README.)
 #
 # usage: bash examples/demo.sh [WORKDIR]      (default: ./readreplay-demo)
 #
 # Needs readreplay, readreplay-clean, bowtie2(-build), Trimmomatic and python3 in PATH,
-# e.g. the conda environment from the README. Runs in about a minute on 2 threads.
+# e.g. the conda environment from the README. Runs in well under a minute on 2 threads.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -53,7 +54,7 @@ printf '   raw reads (gzip)       %10s\n' "$(human "$raw")"
 printf '   cleaned reads (gzip)   %10s   <- what is usually kept next to the raw reads\n' "$(human "$cln")"
 printf '   mask                   %10s   <- what readreplay keeps instead (%d times smaller)\n' \
     "$(human "$msk")" "$(( cln / msk ))"
-echo "   (24 public runs: 100 to 660 times; these synthetic reads need more trimming than real ones)"
+echo "   (24 public runs: 108 to 682 times; these synthetic reads need more trimming than real ones)"
 
 # --- 3. replay -------------------------------------------------------------------------
 step "3. Later analysis: rebuild the cleaned reads from raw reads + mask"

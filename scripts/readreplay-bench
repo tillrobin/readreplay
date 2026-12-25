@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # readreplay-bench: measure readreplay on your own server and your own samples.
 #
-# For one sample (raw R1/R2) it measures
+# For one paired-end sample (raw R1/R2; no single-end or long reads) it measures
 #   1. the first run (readreplay-clean: trimming + host removal, writes the mask),
 #   2. the cost of getting the cleaned reads back: decompressing stored gzipped cleaned reads
 #      versus readreplay apply (raw reads + mask),
@@ -11,12 +11,12 @@
 # reads would be cheaper than replaying them (with storage and CPU prices you can set).
 set -euo pipefail
 
-VERSION=0.2.1
+VERSION=0.3.0
 PROG=readreplay-bench
 
 usage() {
     cat <<EOF
-$PROG $VERSION - benchmark readreplay on your own data
+$PROG $VERSION - benchmark readreplay on your own data (paired-end reads)
 
 usage: $PROG -1 R1 -2 R2 -x HOST_INDEX -o OUTDIR [options]
 
@@ -41,7 +41,7 @@ optional:
   -h, --help           this help
   -V, --version        print the version
 
-Results: OUTDIR/results.tsv (one value per line) and a summary on stdout.
+Results: OUTDIR/results.tsv (one value per line), timings.tsv, and a summary on stdout and in summary.txt.
 Timings are wall-clock and CPU (user + system) seconds of the whole command, children included.
 EOF
 }
@@ -52,6 +52,10 @@ log() { echo "$PROG: $*" >&2; }
 R1="" R2="" IDX="" OUT="" THREADS=8 REPS=3 ANALYSIS="" KNEAD=0 SPRICE=0.023 CPRICE=0.0446
 CLEAN_OPTS="" KEEP=0
 while [ $# -gt 0 ]; do
+    case "$1" in
+        --kneaddata|--keep|-h|--help|-V|--version) ;;
+        -*) [ $# -ge 2 ] || die "$1 needs a value (see --help)" ;;
+    esac
     case "$1" in
         -1) R1=$2; shift 2 ;;
         -2) R2=$2; shift 2 ;;
@@ -75,23 +79,33 @@ done
 [ -n "$R1" ] && [ -n "$R2" ] && [ -n "$IDX" ] && [ -n "$OUT" ] || { usage >&2; die "-1, -2, -x and -o are required"; }
 [[ $THREADS =~ ^[1-9][0-9]*$ ]] || die "-t must be a positive integer"
 [[ $REPS =~ ^[1-9][0-9]*$ ]] || die "--reps must be a positive integer"
-for p in "$SPRICE" "$CPRICE"; do [[ $p =~ ^[0-9]*\.?[0-9]+$ ]] || die "prices must be positive numbers: $p"; done
+for p in "$SPRICE" "$CPRICE"; do
+    [[ $p =~ ^[0-9]*\.?[0-9]+$ ]] && [[ $p =~ [1-9] ]] || die "prices must be numbers above 0: $p"
+done
 for t in readreplay readreplay-clean gzip python3; do command -v "$t" >/dev/null || die "$t not found in PATH"; done
 IFS=';' read -r -a L1 <<< "$R1"; IFS=';' read -r -a L2 <<< "$R2"
 [ "${#L1[@]}" -eq "${#L2[@]}" ] || die "R1 and R2 have different numbers of files"
-for f in "${L1[@]}" "${L2[@]}"; do [ -s "$f" ] || die "raw file missing or empty: $f"; done
+for f in "${L1[@]}" "${L2[@]}"; do
+    [ ! -d "$f" ] || die "give the raw files, not a folder: $f"
+    [ -s "$f" ] || die "raw file missing or empty: $f"
+done
 if [ "$ANALYSIS" ] && [[ $ANALYSIS != *"{out}"* ]]; then die "--analysis must contain {out}"; fi
 if [ "$KNEAD" = 1 ]; then
     command -v kneaddata >/dev/null || die "--kneaddata given but kneaddata not found in PATH"
     [ "${#L1[@]}" -eq 1 ] || die "--kneaddata needs one file per mate (no ';' lanes)"
 fi
+for v in "$R1" "$R2" "$IDX" "$OUT"; do
+    case "$v" in *$'\n'*|*$'\r'*) die "file names with a line break are not supported" ;; esac
+done
 # a folder of its own: files already there could be inputs, or be mistaken for results
 if [ -e "$OUT" ]; then
     [ -d "$OUT" ] || die "$OUT exists and is not a folder"
     [ -z "$(ls -A -- "$OUT")" ] || die "$OUT is not empty; give a new folder"
 fi
 mkdir -p "$OUT/logs" || die "cannot create $OUT"
+GIVEN=$OUT
 OUT=$(cd "$OUT" && pwd)
+[ "$OUT" -ef "$GIVEN" ] && [ "$(ls -A -- "$OUT")" = logs ] || die "cannot use $GIVEN as a new, empty folder"
 command -v pigz >/dev/null && GZ=(pigz -p "$THREADS" -6) || GZ=(gzip -6)
 command -v pigz >/dev/null && GUNZ=(pigz -dc) || GUNZ=(gzip -dc)
 RES=$OUT/results.tsv
