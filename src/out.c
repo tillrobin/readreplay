@@ -163,6 +163,13 @@ void writer_close(writer_t *W) {
     /* Close each pipe as soon as it has been read: a consumer that reads both in step (bowtie2) needs
      * the end of one before it reads the rest of the other. */
     int p1 = W->o1.named_fifo, p2 = W->split && W->o2.named_fifo;
+    /* One mate on stdout, the other in a named pipe: a consumer such as 'cat - PIPE' opens the pipe only after
+     * stdout has ended, so stdout is closed before waiting for the pipe's reader. */
+    if ((p1 || p2) && (W->f1 == stdout || (W->split && W->f2 == stdout))) {
+        if (fflush(stdout) || fclose(stdout)) die("write error on stdout: %s", strerror(errno));
+        if (W->f1 == stdout) W->f1 = NULL;
+        else W->f2 = NULL;
+    }
     while (p1 || p2) {
         if (p1 && !fifo_unread(&W->o1)) {
             fifo_close(&W->o1);

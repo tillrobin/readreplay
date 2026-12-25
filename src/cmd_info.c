@@ -37,6 +37,7 @@ int cmd_info(int argc, char **argv) {
     }
     if (argc - optind != 1) die("%s", usage);
     mask_t M;
+    guard_input_file(argv[optind]);
     mask_read(argv[optind], &M);
     FILE *f = stdout;
     fprintf(f, "{\"file\": ");

@@ -175,9 +175,12 @@ static int run(int argc, char **argv, int verify) {
     int want_dh = !all && (verify ? M.sum_dehosted.present : set == SET_DEHOSTED);
     rrsum_t acc_clean = { 0 }, acc_dh = { 0 };
 
-    const char *outs[4] = { stats, o0, o1, o2 };
+    const char *outs[4] = { stats, verify || o1 || o0 ? o0 : "-", o1, o2 };      /* no -o, -1, -2: reads on stdout */
+    guard_input_spec(spec1);
+    guard_input_spec(spec2);
+    if (!all) guard_input_file(mpath);
     for (int i = 0; i < 4; i++) check_output(outs[i], i > 0);
-    refuse_same_output((const char *[]){ stats, verify || o1 || o0 ? o0 : "-", o1, o2 }, 4);
+    refuse_same_output(outs, 4);
     for (int i = 0; i < 4; i++) {
         refuse_input_as_output(outs[i], spec1);
         refuse_input_as_output(outs[i], spec2);

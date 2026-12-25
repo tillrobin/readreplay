@@ -23,6 +23,13 @@
 - Fixed: a failed `apply` removed an output that was a link and left the invalid reads in the file
   behind it; the link is kept and the file emptied. `apply` opens the raw files before the output,
   so a wrong file name no longer empties the output of an earlier run.
+- Fixed, data loss with unusual redirections: standard output or the messages redirected into an
+  input without emptying it (`1<>raw`, `>>raw`, `2>>raw`, `<aln >>aln`) changed that input with exit
+  code 0. Every command now refuses a regular file on standard output or standard error that is one
+  of its inputs. An output in the file that takes the messages (`-o out 2>out`) is refused as well,
+  and `apply -o -` no longer mistakes a file named `-` for standard output.
+- Fixed: `apply -1 - -2 PIPE` (or the reverse) hung when the reader took standard output to its end
+  before opening the pipe.
 - Fixed: a crafted mask with false counts could read or write outside memory; it is refused.
 - `examples/demo.sh`: readreplay in two minutes on synthetic reads (first run, replay, host-free
   set, refusal of a changed raw file); runs in CI and is part of the release archive.

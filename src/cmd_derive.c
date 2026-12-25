@@ -93,6 +93,7 @@ int cmd_derive(int argc, char **argv) {
     }
     if (argc - optind != 4 || !out) die("%s", usage);
     for (int k = optind; k < argc; k++) {
+        guard_input_spec(argv[k]);
         refuse_input_as_output(out, argv[k]);
         refuse_input_as_output(stats, argv[k]);
     }

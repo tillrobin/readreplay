@@ -143,6 +143,9 @@ int cmd_from_sam(int argc, char **argv) {
     char *metatxt = build_meta("from-sam", argc, argv, meta);
 
     const char *outs[5] = { out, stats, emit, e1, e2 };
+    for (int k = optind; k < argc; k++) guard_input_spec(argv[k]);
+    if (strcmp(samp, "-")) guard_input_file(samp);
+    else guard_stdin();
     for (int i = 0; i < 5; i++) {
         for (int k = optind; k < argc; k++) refuse_input_as_output(outs[i], argv[k]);
         if (!strcmp(samp, "-")) refuse_stdin_as_output(outs[i]);

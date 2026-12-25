@@ -20,12 +20,18 @@ void rr_remove_on_error(const char *path) {
     if (rr_nout < RR_MAX_OUT) rr_out[rr_nout++] = strdup(path);
 }
 
+static int rr_mute_stderr;
+
 void die(const char *fmt, ...) {
     va_list a;
     va_start(a, fmt);
-    fprintf(stderr, "readreplay %s: error: ", rr_cmd);
-    vfprintf(stderr, fmt, a);
-    fputc('\n', stderr);
+    FILE *err = stderr;
+    if (rr_mute_stderr) err = fopen("/dev/tty", "w");       /* stderr is an input file: never write to it */
+    if (err) {
+        fprintf(err, "readreplay %s: error: ", rr_cmd);
+        vfprintf(err, fmt, a);
+        fputc('\n', err);
+    }
     va_end(a);
     int emptied = 0;
     for (int i = 0; i < rr_nout; i++) {
@@ -36,15 +42,15 @@ void die(const char *fmt, ...) {
         if (S_ISLNK(l.st_mode)) {
             struct stat t;
             if (!stat(rr_out[i], &t) && S_ISREG(t.st_mode) && !truncate(rr_out[i], 0)) {
-                fprintf(stderr, "readreplay %s: emptied incomplete output %s\n", rr_cmd, rr_out[i]);
+                if (err) fprintf(err, "readreplay %s: emptied incomplete output %s\n", rr_cmd, rr_out[i]);
                 emptied = 1;
             }
         } else if (S_ISREG(l.st_mode) && !unlink(rr_out[i])) {
-            fprintf(stderr, "readreplay %s: removed incomplete output %s\n", rr_cmd, rr_out[i]);
+            if (err) fprintf(err, "readreplay %s: removed incomplete output %s\n", rr_cmd, rr_out[i]);
         }
     }
     if (emptied) {            /* exit() would flush buffered reads into the emptied file */
-        fflush(stderr);
+        if (err) fflush(err);
         _exit(1);
     }
     exit(1);
@@ -148,19 +154,54 @@ void buf_free(buf_t *b) {
  * opening it if it is one of the inputs (spec: files joined by ';'), also through a link. */
 void refuse_input_as_output(const char *out, const char *spec) {
     struct stat so, si;
-    if (!out || !spec || !strcmp(out, "-") || stat(out, &so) || !S_ISREG(so.st_mode)) return;
+    if (!out || !spec) return;
+    /* "-" is standard output, which may be redirected into a file */
+    if ((strcmp(out, "-") ? stat(out, &so) : fstat(STDOUT_FILENO, &so)) || !S_ISREG(so.st_mode)) return;
     char *list = xstrdup(spec), *save = NULL;
     for (char *f = strtok_r(list, ";", &save); f; f = strtok_r(NULL, ";", &save))
-        if (!stat(f, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino)
-            die("output %s is one of the input files", out);
+        if (strcmp(f, "-") && !stat(f, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino)
+            die("%s is one of the input files", strcmp(out, "-") ? out : "standard output");
     free(list);
 }
 
 /* The same for a single input file whose name is taken as it is (a mask): no ';' list. */
 void refuse_file_as_output(const char *out, const char *file) {
     struct stat so, si;
-    if (!out || !file || stat(out, &so) || !S_ISREG(so.st_mode)) return;
-    if (!stat(file, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino) die("output %s is one of the input files", out);
+    if (!out || !file || !strcmp(file, "-")) return;
+    if ((strcmp(out, "-") ? stat(out, &so) : fstat(STDOUT_FILENO, &so)) || !S_ISREG(so.st_mode)) return;
+    if (!stat(file, &si) && si.st_dev == so.st_dev && si.st_ino == so.st_ino)
+        die("%s is one of the input files", strcmp(out, "-") ? out : "standard output");
+}
+
+/* Standard output and standard error can be redirected into an input file without emptying it (>>raw, 1<>raw,
+ * 2>>raw): whatever is written there would change that input. Checked for every input, whether or not this run
+ * writes to standard output. If it is standard error, the message must not go there either. */
+static void guard_stat(const struct stat *si, const char *what) {
+    struct stat st;
+    if (!S_ISREG(si->st_mode)) return;
+    if (!fstat(STDERR_FILENO, &st) && S_ISREG(st.st_mode) && st.st_dev == si->st_dev && st.st_ino == si->st_ino) {
+        rr_mute_stderr = 1;
+        die("the messages (standard error) are redirected into the input %s", what);
+    }
+    if (!fstat(STDOUT_FILENO, &st) && S_ISREG(st.st_mode) && st.st_dev == si->st_dev && st.st_ino == si->st_ino)
+        die("standard output is redirected into the input %s", what);
+}
+void guard_input_file(const char *file) {
+    struct stat si;
+    if (file && strcmp(file, "-") && !stat(file, &si)) guard_stat(&si, file);
+}
+void guard_stdin(void) {
+    struct stat si;
+    if (!fstat(STDIN_FILENO, &si)) guard_stat(&si, "read from standard input");
+}
+void guard_input_spec(const char *spec) {
+    if (!spec) return;
+    char *list = xstrdup(spec), *save = NULL;
+    for (char *f = strtok_r(list, ";", &save); f; f = strtok_r(NULL, ";", &save)) {
+        if (!strcmp(f, "-")) guard_stdin();
+        else guard_input_file(f);
+    }
+    free(list);
 }
 
 /* An output path that would not be the file it seems to be: a link to a file that does not exist yet (another
@@ -195,6 +236,12 @@ static int same_folder(const char *a, const char *b) {
 }
 /* Two outputs in one file would destroy each other. Stdout and outputs that are no regular files are not checked. */
 void refuse_same_output(const char *const *out, int n) {
+    for (int i = 0; i < n; i++) {
+        struct stat o, e;                          /* an output in the file that takes the messages (2>FILE) */
+        if (out[i] && !(strcmp(out[i], "-") ? stat(out[i], &o) : fstat(STDOUT_FILENO, &o)) && S_ISREG(o.st_mode) &&
+            !fstat(STDERR_FILENO, &e) && S_ISREG(e.st_mode) && o.st_dev == e.st_dev && o.st_ino == e.st_ino)
+            die("%s is the file that the messages (standard error) go to", strcmp(out[i], "-") ? out[i] : "standard output");
+    }
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < i; j++) {
             struct stat a, b;

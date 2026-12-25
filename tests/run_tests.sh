@@ -365,6 +365,33 @@ same "...and the SAM is untouched" col2/aln.sam col2/aln.keep
 sed 's/GGCC/GGCA/' col2/R1.fq > col2/W1.fq; echo previous > col2/t.fq; ln -s t.fq col2/l.fq
 expect_fail "apply through a link with changed raw reads fails" "emptied incomplete output" readreplay apply -q -o col2/l.fq col2/m.rrm col2/W1.fq col2/R2.fq
 [ -L col2/l.fq ] && [ ! -s col2/t.fq ] && ok "...the link stays and the file behind it holds no invalid reads" || bad "invalid reads were left behind the link"
+# standard output and the messages redirected into an input without emptying it (1<>, >>, 2>>)
+cp col2/R1.fq col2/in1.fq
+keeps() { cmp -s col2/in1.fq col2/R1.fq && ok "...and the raw file is unchanged" || bad "the raw file was changed"; }
+so1() { readreplay apply -q col2/m.rrm col2/in1.fq col2/R2.fq 1<> col2/in1.fq; }
+expect_fail "apply: standard output redirected into a raw file (1<>) is refused" "redirected into the input" so1; keeps
+so2() { readreplay apply -q col2/m.rrm col2/in1.fq col2/R2.fq >> col2/in1.fq; }
+expect_fail "apply: standard output appended to a raw file is refused" "redirected into the input" so2; keeps
+readreplay verify col2/m.rrm col2/in1.fq col2/R2.fq 2>> col2/in1.fq && bad "verify with the messages appended to a raw file was not refused" || ok "verify: messages appended to a raw file are refused"; keeps
+cp col2/m.rrm col2/m2.rrm
+so3() { readreplay info col2/m2.rrm >> col2/m2.rrm; }
+expect_fail "info: standard output appended to the mask is refused" "redirected into the input" so3
+same "...and the mask is unchanged" col2/m.rrm col2/m2.rrm
+so4() { readreplay from-sam -q -o col2/x.rrm --emit - col2/R1.fq col2/R2.fq < col2/aln.sam >> col2/aln.sam; }
+expect_fail "from-sam: reads appended to the SAM on standard input are refused" "redirected into the input" so4
+same "...and the SAM is unchanged" col2/aln.sam col2/aln.keep
+# an output in the file that takes the messages; a file named '-' is not standard output
+readreplay apply -o col2/res.fq col2/m.rrm col2/R1.fq col2/R2.fq 2> col2/res.fq && bad "apply -o FILE 2>FILE was not refused" || ok "apply: an output that also takes the messages is refused"
+ln col2/m.rrm ./-
+dash() { readreplay apply -q -o - col2/m.rrm col2/R1.fq col2/R2.fq > col2/dash.fq; }
+expect_ok "apply -o - with a file named '-' beside it writes to standard output" dash; rm -f ./-
+[ "$(wc -l < col2/dash.fq)" -eq 16 ] && ok "...all reads arrive" || bad "apply -o - gave $(wc -l < col2/dash.fq) lines"
+# one mate on standard output, the other in a named pipe, read one after the other
+mkfifo col2/p2
+( readreplay apply -q -1 - -2 col2/p2 col2/m.rrm col2/R1.fq col2/R2.fq | timeout 20 cat - col2/p2 > col2/seq.fq ) && [ "$(wc -l < col2/seq.fq)" -eq 16 ] \
+    && ok "apply -1 - -2 PIPE: a reader that takes stdout first and the pipe afterwards gets both mates" || bad "apply -1 - -2 PIPE read one after the other: hang or reads missing"
+( readreplay apply -q -1 col2/p2 -2 - col2/m.rrm col2/R1.fq col2/R2.fq | timeout 20 cat - col2/p2 > col2/seq.fq ) && [ "$(wc -l < col2/seq.fq)" -eq 16 ] \
+    && ok "...and with the mates the other way round" || bad "apply -1 PIPE -2 - read one after the other: hang or reads missing"
 echo keep > col2/old.fq
 expect_fail "apply with a wrong raw file name fails" "cannot read|cannot open" readreplay apply -q -o col2/old.fq col2/m.rrm col2/nope.fq col2/R2.fq
 [ "$(cat col2/old.fq)" = keep ] && ok "...and an output of an earlier run is untouched" || bad "an earlier output was emptied by a wrong file name"
