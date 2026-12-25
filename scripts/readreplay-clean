@@ -150,6 +150,8 @@ if [ -n "$LR" ]; then
 else
     ls "$IDX".1.bt2 >/dev/null 2>&1 || ls "$IDX".1.bt2l >/dev/null 2>&1 || die "no bowtie2 index at $IDX (expected $IDX.1.bt2 or .1.bt2l)"
 fi
+[ "$OUT" != - ] || die "-o needs a file name ('-' is not stdout here)"
+[ ! -e "$OUT" ] || [ -f "$OUT" ] || die "cannot write the mask to $OUT: not a regular file"
 OUTDIR=$(dirname -- "$OUT")
 [ -d "$OUTDIR" ] && [ -w "$OUTDIR" ] || die "output directory $OUTDIR does not exist or is not writable"
 [ -d "$TMPD" ] && [ -w "$TMPD" ] || die "temporary directory $TMPD is not writable"
@@ -167,8 +169,6 @@ fi
 
 # an output or log that is one of the inputs (raw reads, index, adapters; also through a link) would destroy it,
 # and so would two outputs in one file
-[ "$OUT" != - ] || die "-o needs a file name ('-' is not stdout here)"
-[ ! -e "$OUT" ] || [ -f "$OUT" ] || die "cannot write the mask to $OUT: not a regular file"
 OUTS=()
 for o in "$OUT" "$EMIT" "$EMIT1" "$EMIT2" "$STATS" "$TLOG" "$BLOG"; do
     [ -n "$o" ] && [ "$o" != - ] || continue

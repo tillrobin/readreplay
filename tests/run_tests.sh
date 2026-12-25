@@ -589,6 +589,8 @@ PYEOF
     cp "${R1%%;*}" ./-; cp ./- dash.keep
     expect_fail "readreplay-clean -o - is refused" "needs a file name" readreplay-clean -1 ./- -2 "${R2%%;*}" -x host -o - -t 2
     cmp -s ./- dash.keep && ok "raw file named '-' is unchanged" || bad "raw file named '-' was changed"; rm -f ./-
+    expect_fail "readreplay-clean -o - with a new --log-dir is refused" "needs a file name" readreplay-clean -1 "$R1" -2 "$R2" -x host -o - -t 2 --log-dir newlogs
+    [ ! -e newlogs ] && ok "no log folder is made for a refused call" || bad "a refused call left a log folder"
     mkfifo st.pipe; expect_fail "readreplay-clean --stats onto a named pipe is refused" "not a regular file" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats st.pipe
     [ -p st.pipe ] && ok "the named pipe is still a pipe" || bad "the named pipe was replaced"
     expect_fail "readreplay-clean --stats onto a folder is refused" "is a folder|not a regular file" readreplay-clean -1 "$R1" -2 "$R2" -x host -o st.rrm -t 2 --stats statdir
@@ -844,6 +846,9 @@ if command -v nextflow >/dev/null; then
     mkdir -p nf/l1 nf/l2; for m in 1 2; do cp sample_L001_R$m.fastq.gz nf/l1/s_R$m.fastq.gz; cp sample_L002_R$m.fastq.gz nf/l2/s_R$m.fastq.gz; done
     printf 'sample,fastq_1,fastq_2\ns,%s,%s\ns,%s,%s\n' "$W/nf/l1/s_R1.fastq.gz" "$W/nf/l1/s_R2.fastq.gz" "$W/nf/l2/s_R1.fastq.gz" "$W/nf/l2/s_R2.fastq.gz" > nf/same.csv
     expect_ok "Nextflow stub: two lanes with the same file names" nfrun --input same.csv --host_index "$W/host"
+    nfrun_err() { nfrun "$@" >&2; }    # Nextflow reports errors on standard output
+    printf 'sample,fastq_1,fastq_2,platform\n.lr,%s,,ont\n' "$W/nf/a" > nf/dot.csv
+    expect_fail "Nextflow: a sample name that starts with a dot is refused" "must start with a letter or digit" nfrun_err --input dot.csv --host_fasta "$W/nf/genomeA.fa"
 else
     skip "nextflow not installed: samplesheet and host index tests"
 fi

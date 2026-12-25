@@ -73,7 +73,7 @@ def readSheet(String path, String mode) {
     def out = rows.withIndex().collect { r, i ->
         def n = i + 2
         if (!r.sample || !r.fastq_1) error "samplesheet line ${n}: sample and fastq_1 are required"
-        if (!(r.sample ==~ /[A-Za-z0-9._-]+/)) error "samplesheet line ${n}: sample names may contain only letters, digits, '.', '_' and '-': ${r.sample}"
+        if (!(r.sample ==~ /[A-Za-z0-9][A-Za-z0-9._-]*/)) error "samplesheet line ${n}: sample names must start with a letter or digit and may contain only letters, digits, '.', '_' and '-': ${r.sample}"
         def p = (r.platform ?: 'illumina').toLowerCase()
         if (!(p in platforms())) error "samplesheet line ${n}: platform must be illumina, ont or hifi (got '${r.platform}')"
         if (p != 'illumina' && r.fastq_2) error "samplesheet line ${n}: ${p} reads are single reads; leave fastq_2 empty"

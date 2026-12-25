@@ -95,6 +95,9 @@ are refused by 0.2.x and older.
 
 ### Fixes, tests and documentation
 
+- Nextflow: a sample name must start with a letter or digit. A name with a leading dot gave hidden
+  files that the summary table left out. `readreplay-clean` checks `-o` before it makes the log
+  folder.
 - **Checksum of the raw reads.** The checksums of 0.2.x cover the bases and qualities of the reads
   written, not where a read ends or what it is called: raw files with the same bases in other reads,
   or other read names, were accepted by `apply` (not by `verify` or `--md5`), and `--no-trim` did
